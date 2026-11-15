@@ -3,20 +3,19 @@ package com.mangatranslator.app.web
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Rect
 import com.mangatranslator.app.ocr.OcrProcessor
 import com.mangatranslator.app.ocr.RecognizedBlock
 import com.mangatranslator.app.ocr.OcrScript
 import com.mangatranslator.app.ocr.ocrScriptForLangCode
-import com.mangatranslator.app.render.BubbleRenderer
 import com.mangatranslator.app.translation.Lang
 import com.mangatranslator.app.translation.TranslationManager
 import com.mangatranslator.app.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 import java.security.MessageDigest
 
 sealed class ChapterImageResult {
@@ -44,18 +43,24 @@ class ChapterTranslator(private val context: Context) {
         translator.updateConfig(email, colloquial)
     }
 
+    /** فایل کش (JSON مختصات و متن ترجمه‌ها). کلید شامل سبک (محاوره‌ای یا نه) است تا با تغییر تنظیمات دوباره ترجمه شود. */
     fun fileFor(url: String, srcLang: String): File {
-        val md = MessageDigest.getInstance("MD5").digest("$url|$srcLang|v2|c${if (colloquial) 1 else 0}".toByteArray())
-        return File(dir, md.joinToString("") { "%02x".format(it) } + ".jpg")
+        val md = MessageDigest.getInstance("MD5")
+            .digest("$url|$srcLang|v3|c${if (colloquial) 1 else 0}".toByteArray())
+        return File(dir, md.joinToString("") { "%02x".format(it) } + ".json")
     }
 
+    /**
+     * خروجی Done یک فایل JSON است: {"w":..,"h":..,"b":[{"x","y","w","h","t"}]}.
+     * ترجمه به‌صورت متن HTML روی تصویر قرار می‌گیرد (نه پخته‌شده در تصویر)، پس همیشه شفاف و تیز است.
+     */
     suspend fun process(
         url: String,
         referer: String,
         userAgent: String,
         cookie: String?,
         srcLang: String,
-        overlayOpacity: Float
+        @Suppress("UNUSED_PARAMETER") overlayOpacity: Float
     ): ChapterImageResult = withContext(Dispatchers.Default) {
         val out = fileFor(url, srcLang)
         if (out.exists() && out.length() > 0) return@withContext ChapterImageResult.Done(out)
@@ -72,26 +77,34 @@ class ChapterTranslator(private val context: Context) {
         }
 
         try {
+            val w = bmp.width
+            val h = bmp.height
             val blocks = ocrTiles(bmp, ocrScriptForLangCode(srcLang))
+            bmp.recycle()
             if (blocks.isEmpty()) return@withContext ChapterImageResult.NoText
 
-            val canvas = Canvas(bmp)
-            val bg = BubbleRenderer.backgroundPaint(overlayOpacity)
-            var drawn = 0
+            val translations = arrayOfNulls<String>(blocks.size)
             translator.translateAll(blocks.map { it.text }, srcLang, Lang.PERSIAN)
-                .collect { (i, tr) ->
-                    val b = blocks[i].boundingBox
-                    val box = Rect(
-                        b.left.coerceIn(0, bmp.width), b.top.coerceIn(0, bmp.height),
-                        b.right.coerceIn(0, bmp.width), b.bottom.coerceIn(0, bmp.height)
-                    )
-                    BubbleRenderer.drawTranslation(canvas, box, tr, bg)
-                    drawn++
-                }
-            if (drawn == 0) return@withContext ChapterImageResult.Failed
+                .collect { (i, tr) -> translations[i] = tr }
 
+            val arr = JSONArray()
+            for (i in blocks.indices) {
+                val tr = translations[i] ?: continue
+                val b = blocks[i].boundingBox
+                // کادر OCR دور متن تنگ است؛ کمی بزرگ‌ترش می‌کنیم تا لبه‌های متن اصلی بیرون نزند
+                val pad = maxOf(6, (minOf(b.width(), b.height()) * 0.10f).toInt())
+                val x0 = (b.left - pad).coerceIn(0, w)
+                val y0 = (b.top - pad).coerceIn(0, h)
+                val x1 = (b.right + pad).coerceIn(0, w)
+                val y1 = (b.bottom + pad).coerceIn(0, h)
+                if (x1 - x0 <= 0 || y1 - y0 <= 0) continue
+                arr.put(JSONObject().put("x", x0).put("y", y0).put("w", x1 - x0).put("h", y1 - y0).put("t", tr))
+            }
+            if (arr.length() == 0) return@withContext ChapterImageResult.Failed
+
+            val json = JSONObject().put("w", w).put("h", h).put("b", arr).toString()
             val tmp = File(dir, out.name + ".tmp")
-            FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+            tmp.writeText(json)
             if (!tmp.renameTo(out)) return@withContext ChapterImageResult.Failed
             ChapterImageResult.Done(out)
         } catch (e: Exception) {
@@ -99,7 +112,7 @@ class ChapterTranslator(private val context: Context) {
             AppLogger.error(context, TAG, "process failed: $url", e)
             ChapterImageResult.Failed
         } finally {
-            bmp.recycle()
+            if (!bmp.isRecycled) bmp.recycle()
         }
     }
 

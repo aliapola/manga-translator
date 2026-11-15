@@ -3,7 +3,7 @@ package com.mangatranslator.app.web
 /**
  * جاوااسکریپتی که داخل صفحه تزریق می‌شود:
  *  - MT_scan(): تصاویر چپتر را پیدا می‌کند (پشتیبانی از lazy-load) و {visible, items:[{id,url}]} برمی‌گرداند
- *  - MT_replace(id, url): تصویر ترجمه‌شده را جای تصویر اصلی می‌گذارد
+ *  - MT_overlay(id, data): متن ترجمه را (HTML) روی تصویر می‌گذارد؛ تیز و قابل‌خواندن در هر بزرگ‌نمایی
  *  - MT_show(original): جابه‌جایی بین نسخه اصلی و ترجمه
  */
 object ReaderScripts {
@@ -31,13 +31,6 @@ object ReaderScripts {
     if (nw === 0 && hasLazy(img)) return true;
     return r.width >= 250 && r.height >= 120;
   }
-  function setSrc(el, u){
-    for (var i=0;i<LAZY.length;i++){ if (el.hasAttribute(LAZY[i])) el.setAttribute(LAZY[i], u); }
-    el.removeAttribute('srcset'); el.removeAttribute('data-srcset');
-    el.removeAttribute('sizes'); el.removeAttribute('loading');
-    el.classList.remove('lazyload','lazy'); el.classList.add('lazyloaded');
-    el.src = u;
-  }
   window.MT_scan = function(){
     var sel = document.querySelectorAll('.reading-content img, .wp-manga-chapter-img, #readerarea img, .chapter-content img, .container-chapter-reader img');
     var imgs = sel.length >= 2 ? Array.prototype.slice.call(sel) : Array.prototype.slice.call(document.images);
@@ -58,18 +51,70 @@ object ReaderScripts {
     window.__mtSeq = seq;
     return JSON.stringify({visible: visible, items: out});
   };
-  window.MT_replace = function(id, u){
-    var el = document.querySelector('img[data-mt-id="' + id + '"]');
-    if (!el) return;
-    el.setAttribute('data-mt-tr', u);
-    setSrc(el, u);
+  // اندازه فونت هر کادر را طوری تنظیم می‌کند که متن جا شود؛ اگر باز هم جا نشد کادر کمی بزرگ می‌شود
+  function fit(ov){
+    var boxes = ov.children;
+    for (var i = 0; i < boxes.length; i++){
+      var d = boxes[i], sp = d.firstChild;
+      d.style.top = d.getAttribute('data-top'); d.style.height = d.getAttribute('data-h');
+      var W = d.clientWidth - 6, H = d.clientHeight - 2;
+      if (W <= 0 || H <= 0) continue;
+      var size = Math.min(26, Math.max(10, H * 0.6));
+      sp.style.fontSize = size + 'px';
+      while (size > 9 && (sp.scrollHeight > H + 1 || sp.scrollWidth > W + 1)){ size -= 1; sp.style.fontSize = size + 'px'; }
+      var need = sp.offsetHeight + 4, cur = d.offsetHeight;
+      if (need > cur){
+        var extra = Math.min(need - cur, cur * 0.8);
+        d.style.top = 'calc(' + d.getAttribute('data-top') + ' - ' + (extra / 2) + 'px)';
+        d.style.height = (cur + extra) + 'px';
+      }
+    }
+  }
+  // ترجمه به‌صورت متن HTML روی تصویر قرار می‌گیرد؛ در هر بزرگ‌نمایی تیز و خوانا است
+  window.MT_overlay = function(id, data){
+    var img = document.querySelector('img[data-mt-id="' + id + '"]');
+    if (!img || !data || !data.b) return;
+    var wrap = img.parentNode;
+    if (!(wrap.getAttribute && wrap.getAttribute('data-mt-wrap'))){
+      var pw = wrap.clientWidth || img.getBoundingClientRect().width;
+      var iw = img.getBoundingClientRect().width;
+      var w2 = document.createElement('div');
+      w2.setAttribute('data-mt-wrap', '1');
+      w2.style.cssText = 'position:relative;display:block;margin:0 auto;max-width:100%;line-height:0;' +
+        'width:' + (iw >= pw * 0.96 ? '100%' : iw + 'px') + ';';
+      wrap.insertBefore(w2, img); w2.appendChild(img);
+      img.style.cssText += ';display:block;width:100%;height:auto;max-width:100%;margin:0;';
+      wrap = w2;
+    }
+    var old = wrap.querySelector('.mt-ov'); if (old) old.remove();
+    var ov = document.createElement('div'); ov.className = 'mt-ov';
+    ov.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;';
+    for (var i = 0; i < data.b.length; i++){
+      var b = data.b[i];
+      var top = (b.y / data.h * 100) + '%', hh = (b.h / data.h * 100) + '%';
+      var d = document.createElement('div');
+      d.setAttribute('data-top', top); d.setAttribute('data-h', hh);
+      d.style.cssText = 'position:absolute;box-sizing:border-box;background:#fff;color:#000;display:flex;' +
+        'align-items:center;justify-content:center;text-align:center;direction:rtl;overflow:hidden;' +
+        'border-radius:6px;padding:1px 3px;' +
+        'left:' + (b.x / data.w * 100) + '%;top:' + top + ';width:' + (b.w / data.w * 100) + '%;height:' + hh + ';';
+      var sp = document.createElement('span');
+      sp.textContent = b.t;
+      sp.style.cssText = 'display:block;max-width:100%;line-height:1.35;font-weight:600;' +
+        'font-family:Vazirmatn,Vazir,Tahoma,sans-serif;word-break:break-word;';
+      d.appendChild(sp); ov.appendChild(d);
+    }
+    wrap.appendChild(ov);
+    img.setAttribute('data-mt-tr', '1');
+    fit(ov);
+    var again = function(){ fit(ov); };
+    if (window.ResizeObserver) new ResizeObserver(again).observe(wrap);
+    img.addEventListener('load', again);
+    setTimeout(again, 400);
   };
   window.MT_show = function(original){
-    var els = document.querySelectorAll('img[data-mt-tr]');
-    for (var i=0;i<els.length;i++){
-      var el = els[i];
-      setSrc(el, original ? el.getAttribute('data-mt-url') : el.getAttribute('data-mt-tr'));
-    }
+    var ovs = document.querySelectorAll('.mt-ov');
+    for (var i = 0; i < ovs.length; i++) ovs[i].style.display = original ? 'none' : 'block';
   };
 })();
 """

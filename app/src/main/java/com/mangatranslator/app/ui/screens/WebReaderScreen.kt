@@ -304,7 +304,8 @@ fun WebReaderScreen(onBack: () -> Unit) {
                                     ?: CookieManager.getInstance().getCookie(pageUrl)
                                 when (val res = translator.process(url, pageUrl, ua, cookie, srcLang, opacity)) {
                                     is ChapterImageResult.Done -> {
-                                        evalJs(webView, "window.MT_replace($id,'https://${ReaderScripts.HOST}/t/${res.file.name}');")
+                                        val data = res.file.readText()
+                                        evalJs(webView, "window.MT_overlay($id, JSON.parse(${JSONObject.quote(data)}));")
                                         translatedCount++
                                     }
                                     ChapterImageResult.NoText -> {}
