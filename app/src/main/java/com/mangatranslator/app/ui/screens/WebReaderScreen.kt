@@ -52,6 +52,7 @@ import com.mangatranslator.app.data.SettingsStore
 import com.mangatranslator.app.util.AppLogger
 import com.mangatranslator.app.web.ChapterImageResult
 import com.mangatranslator.app.web.ChapterTranslator
+import com.mangatranslator.app.web.LinkRewriter
 import com.mangatranslator.app.web.ReaderScripts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -163,6 +164,8 @@ fun WebReaderScreen(onBack: () -> Unit) {
             webViewClient = object : WebViewClient() {
                 // Block odd schemes (intent://, market:// from ads); keep http(s) in-app.
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    // لینک‌های ouo.io?s=... → مستقیم به مقصد
+                    LinkRewriter.rewrite(request.url.toString())?.let { view.loadUrl(it); return true }
                     val scheme = request.url.scheme
                     return scheme != "http" && scheme != "https"
                 }
@@ -208,7 +211,10 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 }
 
                 override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                    // اگر ریدایرکت یا کلیک به لینک ouo.io رسید، همان لحظه به مقصد می‌رویم
+                    LinkRewriter.rewrite(url)?.let { view.stopLoading(); view.loadUrl(it); return }
                     if (url.startsWith("about:") || url.startsWith("data:")) return   // صفحه خوش‌آمد
+                    view.evaluateJavascript(LinkRewriter.JS, null)
                     job?.cancel()
                     running = false
                     total = 0; done = 0; failed = 0; translatedCount = 0
@@ -222,6 +228,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
 
                 override fun onPageFinished(view: WebView, url: String) {
                     if (url.startsWith("about:") || url.startsWith("data:")) return
+                    view.evaluateJavascript(LinkRewriter.JS, null)
                     if (adBlockFlag.get()) view.evaluateJavascript(AdBlocker.COSMETIC_JS, null)
                     status = "صفحه آماده است. برای ترجمه همه تصاویر چپتر، دکمه پایین را بزنید."
                 }
@@ -258,7 +265,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 "https://www.google.com/search?q=" + android.net.Uri.encode(input)
             else -> "https://$input"
         }
-        webView.loadUrl(target)
+        webView.loadUrl(LinkRewriter.rewrite(target) ?: target)
     }
 
     fun startTranslate() {
