@@ -98,7 +98,7 @@ class ChapterTranslator(private val context: Context) {
                 val x1 = (b.right + pad).coerceIn(0, w)
                 val y1 = (b.bottom + pad).coerceIn(0, h)
                 if (x1 - x0 <= 0 || y1 - y0 <= 0) continue
-                arr.put(JSONObject().put("x", x0).put("y", y0).put("w", x1 - x0).put("h", y1 - y0).put("t", tr))
+                arr.put(JSONObject().put("x", x0).put("y", y0).put("w", x1 - x0).put("h", y1 - y0).put("t", tr).put("o", blocks[i].text))
             }
             if (arr.length() == 0) return@withContext ChapterImageResult.Failed
 
@@ -157,6 +157,24 @@ class ChapterTranslator(private val context: Context) {
             y += TILE_H - OVERLAP
         }
         return result
+    }
+
+    /** ترجمه‌ی اصلاح‌شده‌ی یک حباب را برای دفعات بعد (و چپترهای دیگر) به خاطر می‌سپارد. */
+    fun saveEdit(original: String, srcLang: String, edited: String) =
+        translator.saveUserEdit(original, srcLang, edited)
+
+    /** متن یک حباب را در فایل کش چپتر عوض می‌کند تا با باز کردن دوباره هم باقی بماند. */
+    suspend fun updateBlock(file: File, idx: Int, text: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val obj = JSONObject(file.readText())
+            val b = obj.getJSONArray("b").optJSONObject(idx) ?: return@withContext false
+            b.put("t", text)
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(obj.toString())
+            tmp.renameTo(file)
+        } catch (e: Exception) {
+            false
+        }
     }
 
     /** حذف فایل‌های کش قدیمی‌تر از [maxAgeMs]. */

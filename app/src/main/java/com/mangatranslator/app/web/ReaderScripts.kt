@@ -9,6 +9,26 @@ package com.mangatranslator.app.web
 object ReaderScripts {
     const val HOST = "mt.local"
 
+    /** ثبت درصد اسکرول (برای «ادامه خواندن») و تابع بازگرداندن آن. idempotent. */
+    val SCROLL_JS = """
+(function(){
+  if (window.__mtScroll) return; window.__mtScroll = true;
+  function maxScroll(){
+    var h = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+    return Math.max(1, h - window.innerHeight);
+  }
+  var timer = null;
+  window.addEventListener('scroll', function(){
+    if (timer) return;
+    timer = setTimeout(function(){
+      timer = null;
+      try { if (window.MTBridge) MTBridge.onScroll(Math.min(1, Math.max(0, window.scrollY / maxScroll()))); } catch(e){}
+    }, 1000);
+  }, {passive: true});
+  window.MT_scrollTo = function(r){ window.scrollTo(0, r * maxScroll()); };
+})();
+"""
+
     val INJECT = """
 (function(){
   if (window.MT_scan) return;
@@ -103,6 +123,14 @@ object ReaderScripts {
       sp.style.cssText = 'display:block;max-width:100%;line-height:1.35;font-weight:600;' +
         'font-family:Vazirmatn,Vazir,Tahoma,sans-serif;word-break:break-word;';
       d.appendChild(sp); ov.appendChild(d);
+      // لمس حباب: ویرایش ترجمه (از طریق پل ایمن اندروید)
+      d.style.pointerEvents = 'auto';
+      (function(idx){
+        d.addEventListener('click', function(e){
+          e.preventDefault(); e.stopPropagation();
+          try { if (window.MTBridge) MTBridge.onBubbleTap(id, idx); } catch(err){}
+        });
+      })(i);
     }
     wrap.appendChild(ov);
     img.setAttribute('data-mt-tr', '1');
@@ -111,6 +139,14 @@ object ReaderScripts {
     if (window.ResizeObserver) new ResizeObserver(again).observe(wrap);
     img.addEventListener('load', again);
     setTimeout(again, 400);
+  };
+  window.MT_edit = function(id, idx, text){
+    var img = document.querySelector('img[data-mt-id="' + id + '"]');
+    var wrap = img && img.parentNode;
+    var ov = wrap && wrap.querySelector ? wrap.querySelector('.mt-ov') : null;
+    if (!ov || !ov.children[idx]) return;
+    ov.children[idx].firstChild.textContent = text;
+    fit(ov);
   };
   window.MT_show = function(original){
     var ovs = document.querySelectorAll('.mt-ov');

@@ -41,6 +41,17 @@ class TranslationManager(private val context: Context) {
         context.applicationContext.getSharedPreferences("translation_cache_v1", Context.MODE_PRIVATE)
     private val limiter = Semaphore(MAX_PARALLEL)
 
+    /** اصلاحیه‌های دستی کاربر (اولویت کامل؛ بدون تبدیل محاوره‌ای دوباره). */
+    private val userEdits: SharedPreferences =
+        context.applicationContext.getSharedPreferences("translation_user_edits_v1", Context.MODE_PRIVATE)
+
+    /** ترجمه‌ی اصلاح‌شده‌ی کاربر را برای این متن اصلی ذخیره می‌کند (متن خالی = حذف اصلاحیه). */
+    fun saveUserEdit(original: String, sourceLang: String, edited: String) {
+        val key = cacheKey(normalize(original), sourceLang, Lang.PERSIAN)
+        if (edited.isBlank()) userEdits.edit().remove(key).apply()
+        else userEdits.edit().putString(key, edited.trim()).apply()
+    }
+
     // اگر MyMemory یک‌بار شکست خورد (قطعی/سهمیه)، مدتی دوباره تلاش نمی‌کنیم
     @Volatile private var cooldownUntil = 0L
 
@@ -70,6 +81,9 @@ class TranslationManager(private val context: Context) {
 
     /** ترجمه یک متن. null یعنی لازم نبود یا ناموفق بود. */
     suspend fun translate(raw: String, sourceLang: String, targetLang: String = Lang.PERSIAN): String? {
+        if (targetLang == Lang.PERSIAN && shouldTranslate(raw)) {
+            userEdits.getString(cacheKey(normalize(raw), sourceLang, targetLang), null)?.let { return it }
+        }
         val result = translateRaw(raw, sourceLang, targetLang) ?: return null
         return if (colloquial && targetLang == Lang.PERSIAN) PersianColloquial.convert(result) else result
     }
