@@ -51,6 +51,7 @@ fun LibraryDialog(
 
                 when (tab) {
                     0 -> ItemList(
+                        modifier = Modifier.weight(1f),
                         empty = "هنوز چپتری نخوانده‌اید.",
                         rows = cont.map {
                             Row3(it.url, ReadingData.seriesName(it.series),
@@ -59,6 +60,7 @@ fun LibraryDialog(
                         onOpen = onOpen, onDelete = null
                     )
                     1 -> ItemList(
+                        modifier = Modifier.weight(1f),
                         empty = "نشانکی ندارید. از منوی سه‌نقطه «افزودن نشانک» را بزنید.",
                         rows = bookmarks.map { Row3(it.url, it.title.ifBlank { it.url }, it.url, null) },
                         onOpen = onOpen, onDelete = onDeleteBookmark
@@ -66,6 +68,7 @@ fun LibraryDialog(
                     else -> Column(Modifier.weight(1f)) {
                         Box(Modifier.weight(1f)) {
                             ItemList(
+                                modifier = Modifier.fillMaxSize(),
                                 empty = "تاریخچه خالی است.",
                                 rows = sortedHistory.map { Row3(it.url, it.title.ifBlank { it.url }, it.url, null) },
                                 onOpen = onOpen, onDelete = onDeleteHistory
@@ -86,19 +89,20 @@ fun LibraryDialog(
 private class Row3(val url: String, val title: String, val subtitle: String, val extra: String?)
 
 @Composable
-private fun ColumnScope.ItemList(
+private fun ItemList(
+    modifier: Modifier,
     empty: String,
     rows: List<Row3>,
     onOpen: (String) -> Unit,
     onDelete: ((String) -> Unit)?
 ) {
     if (rows.isEmpty()) {
-        Box(Modifier.fillMaxWidth().weight(1f).padding(24.dp), contentAlignment = Alignment.Center) {
+        Box(modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
             Text(empty, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
-    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+    LazyColumn(modifier.fillMaxWidth()) {
         items(rows, key = { it.url }) { r ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
