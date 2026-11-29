@@ -25,10 +25,8 @@ object SettingsStore {
     private val KEY_AUTO_TRANSLATE = booleanPreferencesKey("auto_translate_on_page_change")
     private val KEY_MYMEMORY_EMAIL = stringPreferencesKey("mymemory_contact_email")
     private val KEY_COLLOQUIAL = booleanPreferencesKey("colloquial_persian")
-    private val KEY_ADBLOCK = booleanPreferencesKey("web_adblock")
     private val KEY_WEB_TABS = stringPreferencesKey("web_tabs")
     private val KEY_HISTORY = stringPreferencesKey("reading_history")
-    private val KEY_BOOKMARKS = stringPreferencesKey("web_bookmarks")
 
     const val DEFAULT_BUTTON_SIZE_DP = 56
     const val MIN_BUTTON_SIZE_DP = 36
@@ -80,10 +78,13 @@ object SettingsStore {
         }
     }
 
+    /** ایمیل پیش‌فرض MyMemory (سقف روزانه ۵۰٬۰۰۰ کلمه). در تنظیمات قابل تغییر است. */
+    const val DEFAULT_MYMEMORY_EMAIL = "liupohalipofaw@gmail.com"
+
     /** Optional contact email for MyMemory - raises the free daily quota from 5,000 to 50,000 words. Not an account. */
     fun myMemoryEmailFlow(context: Context): Flow<String> =
         context.applicationContext.dataStore.data.map { prefs ->
-            prefs[KEY_MYMEMORY_EMAIL] ?: ""
+            prefs[KEY_MYMEMORY_EMAIL] ?: DEFAULT_MYMEMORY_EMAIL
         }
 
     suspend fun setMyMemoryEmail(context: Context, email: String) {
@@ -104,14 +105,6 @@ object SettingsStore {
         }
     }
 
-    /** حذف تبلیغات در وب‌ریدر (پیش‌فرض: روشن). */
-    fun adBlockFlow(context: Context): Flow<Boolean> =
-        context.applicationContext.dataStore.data.map { prefs -> prefs[KEY_ADBLOCK] ?: true }
-
-    suspend fun setAdBlock(context: Context, enabled: Boolean) {
-        context.applicationContext.dataStore.edit { prefs -> prefs[KEY_ADBLOCK] = enabled }
-    }
-
     /** تب‌های وب‌ریدر (JSON: فعال + لیست url/title)؛ خالی = هنوز ذخیره نشده. */
     fun webTabsFlow(context: Context): Flow<String> =
         context.applicationContext.dataStore.data.map { prefs -> prefs[KEY_WEB_TABS] ?: "" }
@@ -126,13 +119,5 @@ object SettingsStore {
 
     suspend fun setHistory(context: Context, json: String) {
         context.applicationContext.dataStore.edit { prefs -> prefs[KEY_HISTORY] = json }
-    }
-
-    /** نشانک‌ها (JSON). */
-    fun bookmarksFlow(context: Context): Flow<String> =
-        context.applicationContext.dataStore.data.map { prefs -> prefs[KEY_BOOKMARKS] ?: "" }
-
-    suspend fun setBookmarks(context: Context, json: String) {
-        context.applicationContext.dataStore.edit { prefs -> prefs[KEY_BOOKMARKS] = json }
     }
 }

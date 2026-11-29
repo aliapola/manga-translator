@@ -14,8 +14,6 @@ data class HistoryEntry(
     val time: Long
 )
 
-data class Bookmark(val url: String, val title: String, val time: Long)
-
 object ReadingData {
 
     private const val MAX_HISTORY = 300
@@ -66,18 +64,6 @@ object ReadingData {
             val o = arr.getJSONObject(it)
             HistoryEntry(o.getString("u"), o.optString("t"), o.optString("s"),
                 o.optDouble("p", 0.0).toFloat(), o.optLong("d"))
-        }
-    } catch (e: Exception) { emptyList() }
-
-    fun bookmarksJson(list: List<Bookmark>): String = JSONArray().also { arr ->
-        list.forEach { arr.put(JSONObject().put("u", it.url).put("t", it.title).put("d", it.time)) }
-    }.toString()
-
-    fun parseBookmarks(json: String): List<Bookmark> = try {
-        val arr = JSONArray(json)
-        List(arr.length()) {
-            val o = arr.getJSONObject(it)
-            Bookmark(o.getString("u"), o.optString("t"), o.optLong("d"))
         }
     } catch (e: Exception) { emptyList() }
 }

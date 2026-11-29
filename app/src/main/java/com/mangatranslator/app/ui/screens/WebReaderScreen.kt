@@ -16,10 +16,9 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -28,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -38,9 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
@@ -54,7 +52,6 @@ import androidx.webkit.WebViewFeature
 import com.mangatranslator.app.data.SettingsStore
 import com.mangatranslator.app.util.AppLogger
 import com.mangatranslator.app.web.AdBlocker
-import com.mangatranslator.app.web.Bookmark
 import com.mangatranslator.app.web.HistoryEntry
 import com.mangatranslator.app.web.ReadingData
 import com.mangatranslator.app.web.ChapterImageResult
@@ -84,15 +81,14 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
 private const val TAG = "WebReader"
 private const val DEFAULT_STATUS = "صفحه را باز کنید و سپس «ترجمه چپتر» را بزنید."
 private fun esc(t: String) = android.text.Html.escapeHtml(t)
 
-/** صفحه‌ی «تب جدید»: راهنما + ادامه خواندن + نشانک‌ها (لینک‌های مستقیم). */
-private fun welcomeHtml(history: List<HistoryEntry>, bookmarks: List<Bookmark>): String {
+/** صفحه‌ی «تب جدید»: راهنما + ادامه خواندن (لینک‌های مستقیم). */
+private fun welcomeHtml(history: List<HistoryEntry>): String {
     val sb = StringBuilder()
     sb.append("""<html dir="rtl"><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font-family:sans-serif;margin:0;padding:22px;background:#fff;color:#222;line-height:1.8}
@@ -108,12 +104,6 @@ small{color:#777;display:block;direction:ltr;text-align:right}</style></head><bo
             sb.append("<a href=\"").append(esc(e.url)).append("\">")
               .append(esc(ReadingData.seriesName(e.series))).append("<small>")
               .append(esc(e.title.ifBlank { e.url })).append(" • ").append((e.scroll * 100).toInt()).append("%</small></a>")
-        }
-    }
-    if (bookmarks.isNotEmpty()) {
-        sb.append("<h3>نشانک‌ها</h3>")
-        for (b in bookmarks.take(10)) {
-            sb.append("<a href=\"").append(esc(b.url)).append("\">").append(esc(b.title.ifBlank { b.url })).append("</a>")
         }
     }
     sb.append("</body></html>")
@@ -135,8 +125,8 @@ private suspend fun evalJs(wv: WebView, js: String): String? =
 
 private fun isInternal(url: String?) = url == null || url.startsWith("about:") || url.startsWith("data:")
 
-private fun WebView.loadWelcome(history: List<HistoryEntry>, bookmarks: List<Bookmark>) =
-    loadDataWithBaseURL(null, welcomeHtml(history, bookmarks), "text/html", "utf-8", null)
+private fun WebView.loadWelcome(history: List<HistoryEntry>) =
+    loadDataWithBaseURL(null, welcomeHtml(history), "text/html", "utf-8", null)
 
 /** پل ایمن JS → اندروید. فقط دو متد دارد و ورودی‌ها در سمت اندروید اعتبارسنجی می‌شوند. */
 private class ReaderBridge(
@@ -187,29 +177,22 @@ fun WebReaderScreen(onBack: () -> Unit) {
     // برای ذخیره‌ی نهایی هنگام خروج (scope کامپوز در آن لحظه لغو شده است)
     val saveScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
     val translator = remember { ChapterTranslator(context.applicationContext) }
-    val clipboard = LocalClipboardManager.current
 
     val tabs = remember { mutableStateListOf<WebTab>() }
     var activeIdx by remember { mutableIntStateOf(0) }
     var urlField by remember { mutableStateOf("") }
     var restored by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    var adBlockOn by remember { mutableStateOf(true) }
+    var tabsOpen by remember { mutableStateOf(false) }
+    var historyOpen by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf<List<HistoryEntry>>(emptyList()) }
-    var bookmarks by remember { mutableStateOf<List<Bookmark>>(emptyList()) }
-    var libraryOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<EditTarget?>(null) }
     var editText by remember { mutableStateOf("") }
     val nextId = remember { intArrayOf(0) }
-    val adBlockFlag = remember { AtomicBoolean(true) }       // خوانده‌شده از thread شبکه
-    val blockedCount = remember { AtomicInteger(0) }
+    // تبلیغات همیشه مسدود می‌شوند (گزینه‌ی خاموش‌کردن حذف شده است)
+    val adBlockFlag = remember { AtomicBoolean(true) }
 
     val active: WebTab? = tabs.getOrNull(activeIdx)
-
-    LaunchedEffect(Unit) {
-        val on = SettingsStore.adBlockFlow(context).first()
-        adBlockOn = on; adBlockFlag.set(on)
-    }
 
     // User-Agent شبیه Chrome موبایل (UA پیش‌فرض WebView بعضی سایت‌ها را به رد تصویر وامی‌دارد)
     val mobileUa = remember {
@@ -335,7 +318,6 @@ fun WebReaderScreen(onBack: () -> Unit) {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 // مسدودسازی تبلیغات (فقط زیرمنابع؛ ناوبری اصلی هرگز)
                 if (adBlockFlag.get() && !request.isForMainFrame && AdBlocker.shouldBlock(request.url, tab.pageHost[0])) {
-                    blockedCount.incrementAndGet()
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 return null
@@ -398,7 +380,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
 
     fun newTab() {
         val t = createTab()
-        t.webView.loadWelcome(history, bookmarks)
+        t.webView.loadWelcome(history)
         activeIdx = tabs.lastIndex
     }
 
@@ -410,7 +392,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
         destroyTab(closing)
         if (tabs.isEmpty()) {
             val t = createTab()
-            t.webView.loadWelcome(history, bookmarks)
+            t.webView.loadWelcome(history)
             activeIdx = 0
         } else {
             val newActive = when {
@@ -433,7 +415,6 @@ fun WebReaderScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         translator.cleanup(3L * 24 * 60 * 60 * 1000)
         history = ReadingData.parseHistory(SettingsStore.historyFlow(context).first())
-        bookmarks = ReadingData.parseBookmarks(SettingsStore.bookmarksFlow(context).first())
         val saved = SettingsStore.webTabsFlow(context).first()
         val entries = ArrayList<Pair<String, String>>()
         var savedActive = 0
@@ -449,13 +430,13 @@ fun WebReaderScreen(onBack: () -> Unit) {
             entries.clear()
         }
         if (entries.isEmpty()) {
-            createTab().webView.loadWelcome(history, bookmarks)
+            createTab().webView.loadWelcome(history)
         } else {
             for ((url, title) in entries) {
                 val t = createTab()
                 t.title = title
                 if (url.isBlank()) {
-                    t.webView.loadWelcome(history, bookmarks)
+                    t.webView.loadWelcome(history)
                 } else {
                     t.url = url
                     t.pendingUrl = url      // تنبل: فقط تب فعال همین الان بارگذاری می‌شود
@@ -482,14 +463,6 @@ fun WebReaderScreen(onBack: () -> Unit) {
             SettingsStore.setHistory(context, ReadingData.historyJson(it))
         }
     }
-    LaunchedEffect(restored) {
-        if (!restored) return@LaunchedEffect
-        snapshotFlow { bookmarks }.collectLatest {
-            delay(300)
-            SettingsStore.setBookmarks(context, ReadingData.bookmarksJson(it))
-        }
-    }
-
     // فیلد آدرس همیشه آدرس تب فعال را نشان می‌دهد
     LaunchedEffect(active?.id, active?.url) { urlField = active?.url ?: "" }
 
@@ -497,11 +470,9 @@ fun WebReaderScreen(onBack: () -> Unit) {
         onDispose {
             val json = tabsJson()
             val hist = ReadingData.historyJson(history)
-            val marks = ReadingData.bookmarksJson(bookmarks)
             if (restored) saveScope.launch {
                 SettingsStore.setWebTabs(context, json)
                 SettingsStore.setHistory(context, hist)
-                SettingsStore.setBookmarks(context, marks)
             }
             tabs.toList().forEach { destroyTab(it) }
             translator.close()
@@ -512,11 +483,9 @@ fun WebReaderScreen(onBack: () -> Unit) {
         if (restored) {
             val json = tabsJson()
             val hist = ReadingData.historyJson(history)
-            val marks = ReadingData.bookmarksJson(bookmarks)
             saveScope.launch {
                 SettingsStore.setWebTabs(context, json)
                 SettingsStore.setHistory(context, hist)
-                SettingsStore.setBookmarks(context, marks)
             }
         }
         onBack()
@@ -673,10 +642,57 @@ fun WebReaderScreen(onBack: () -> Unit) {
                     )
                 }
             }
-            IconButton(
-                onClick = { clipboard.getText()?.text?.let { urlField = it.trim() } },
-                modifier = Modifier.size(40.dp)
-            ) { Icon(Icons.Filled.ContentPaste, contentDescription = "چسباندن") }
+            // دکمه‌ی تب‌ها (عدد = تعداد تب‌ها) با منوی پاپ‌آپ
+            Box {
+                IconButton(onClick = { tabsOpen = true }, modifier = Modifier.size(40.dp)) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .border(2.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(6.dp))
+                    ) {
+                        Text(
+                            tabs.size.coerceAtMost(99).toString(),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = tabsOpen,
+                    onDismissRequest = { tabsOpen = false },
+                    modifier = Modifier.widthIn(min = 240.dp, max = 320.dp)
+                ) {
+                    tabs.forEachIndexed { i, t ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    t.label(),
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (i == activeIdx) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = { tabsOpen = false; openTab(i) },
+                            trailingIcon = {
+                                IconButton(onClick = { closeTab(i) }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Filled.Close, contentDescription = "بستن تب", modifier = Modifier.size(16.dp))
+                                }
+                            },
+                            modifier = Modifier.background(
+                                if (i == activeIdx) MaterialTheme.colorScheme.secondaryContainer
+                                else MaterialTheme.colorScheme.surface
+                            )
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("تب جدید") },
+                        leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                        onClick = { tabsOpen = false; newTab() }
+                    )
+                }
+            }
             IconButton(onClick = { loadUrl() }, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Filled.Search, contentDescription = "برو")
             }
@@ -694,22 +710,8 @@ fun WebReaderScreen(onBack: () -> Unit) {
                         onClick = { menuOpen = false; closeTab(activeIdx) }
                     )
                     DropdownMenuItem(
-                        text = {
-                            val url = active?.url.orEmpty()
-                            Text(if (bookmarks.any { it.url == url }) "حذف نشانک" else "افزودن نشانک")
-                        },
-                        onClick = {
-                            menuOpen = false
-                            val t = active
-                            if (t != null && t.url.isNotBlank()) {
-                                bookmarks = if (bookmarks.any { it.url == t.url }) bookmarks.filter { it.url != t.url }
-                                else listOf(Bookmark(t.url, t.label(), System.currentTimeMillis())) + bookmarks
-                            }
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("کتابخانه (ادامه خواندن، نشانک‌ها، تاریخچه)") },
-                        onClick = { menuOpen = false; libraryOpen = true }
+                        text = { Text("سابقه") },
+                        onClick = { menuOpen = false; historyOpen = true }
                     )
                     DropdownMenuItem(
                         text = { Text("بارگذاری مجدد") },
@@ -726,61 +728,6 @@ fun WebReaderScreen(onBack: () -> Unit) {
                             }
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text(if (adBlockOn) "حذف تبلیغات: روشن (${blockedCount.get()} مسدود)" else "حذف تبلیغات: خاموش") },
-                        onClick = {
-                            menuOpen = false
-                            adBlockOn = !adBlockOn
-                            adBlockFlag.set(adBlockOn)
-                            scope.launch { SettingsStore.setAdBlock(context, adBlockOn) }
-                            active?.webView?.reload()
-                        }
-                    )
-                }
-            }
-        }
-
-        // ── نوار تب‌ها (مثل مرورگر) ──
-        LazyRow(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .zIndex(1f)
-                .background(MaterialTheme.colorScheme.surface)
-                .height(36.dp)
-                .padding(horizontal = 4.dp)
-        ) {
-            itemsIndexed(tabs, key = { _, t -> t.id }) { i, t ->
-                val isActive = i == activeIdx
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .padding(end = 4.dp)
-                        .widthIn(max = 160.dp)
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            if (isActive) MaterialTheme.colorScheme.secondaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant
-                        )
-                        .clickable { openTab(i) }
-                        .padding(start = 10.dp, end = 2.dp)
-                ) {
-                    Text(
-                        t.label(),
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    IconButton(onClick = { closeTab(i) }, modifier = Modifier.size(24.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "بستن تب", modifier = Modifier.size(14.dp))
-                    }
-                }
-            }
-            item {
-                IconButton(onClick = { newTab() }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Filled.Add, contentDescription = "تب جدید")
                 }
             }
         }
@@ -862,19 +809,17 @@ fun WebReaderScreen(onBack: () -> Unit) {
         }
     }
 
-    // ── کتابخانه ──
-    if (libraryOpen) {
-        LibraryDialog(
+    // ── سابقه ──
+    if (historyOpen) {
+        HistoryDialog(
             history = history,
-            bookmarks = bookmarks,
             onOpen = { url ->
-                libraryOpen = false
+                historyOpen = false
                 active?.let { t -> t.pendingUrl = null; t.webView.loadUrl(url) }
             },
-            onDeleteHistory = { url -> history = history.filter { it.url != url } },
-            onDeleteBookmark = { url -> bookmarks = bookmarks.filter { it.url != url } },
-            onClearHistory = { history = emptyList() },
-            onDismiss = { libraryOpen = false }
+            onDelete = { url -> history = history.filter { it.url != url } },
+            onClear = { history = emptyList() },
+            onDismiss = { historyOpen = false }
         )
     }
 

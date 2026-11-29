@@ -44,7 +44,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     val colloquial by SettingsStore.colloquialFlow(context)
         .collectAsState(initial = true)
     val myMemoryEmailStored by SettingsStore.myMemoryEmailFlow(context)
-        .collectAsState(initial = "")
+        .collectAsState(initial = SettingsStore.DEFAULT_MYMEMORY_EMAIL)
 
     Scaffold(
         topBar = {
