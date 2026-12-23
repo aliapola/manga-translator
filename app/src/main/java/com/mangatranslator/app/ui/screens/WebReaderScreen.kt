@@ -2,6 +2,11 @@ package com.mangatranslator.app.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Message
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -27,13 +32,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -57,6 +71,7 @@ import com.mangatranslator.app.web.ReadingData
 import com.mangatranslator.app.web.ChapterImageResult
 import com.mangatranslator.app.web.ChapterTranslator
 import com.mangatranslator.app.web.LinkRewriter
+import com.mangatranslator.app.web.PageFetcher
 import com.mangatranslator.app.web.ReaderScripts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -123,6 +138,12 @@ private suspend fun evalJs(wv: WebView, js: String): String? =
     }
 
 
+/** آدرس کوتاه‌شده مثل مرورگرها: فقط دامنه (بدون www). */
+private fun displayUrl(url: String?): String {
+    if (url.isNullOrBlank()) return ""
+    return try { android.net.Uri.parse(url).host?.removePrefix("www.") ?: url } catch (e: Exception) { url }
+}
+
 private fun isInternal(url: String?) = url == null || url.startsWith("about:") || url.startsWith("data:")
 
 private fun WebView.loadWelcome(history: List<HistoryEntry>) =
@@ -135,6 +156,9 @@ private class ReaderBridge(
 ) {
     @JavascriptInterface fun onScroll(ratio: Double) = scrollCb(ratio)
     @JavascriptInterface fun onBubbleTap(imgId: Int, idx: Int) = tapCb(imgId, idx)
+    @JavascriptInterface fun onFetchChunk(rid: Int, part: Int, parts: Int, data: String) =
+        PageFetcher.onChunk(rid, part, parts, data)
+    @JavascriptInterface fun onFetchError(rid: Int, msg: String) = PageFetcher.onError(rid)
 }
 
 private class EditTarget(val tab: WebTab, val imgId: Int, val idx: Int, val original: String, val file: File)
@@ -151,6 +175,9 @@ private class WebTab(val id: Int, val webView: WebView) {
     var running by mutableStateOf(false)
     var showingOriginal by mutableStateOf(false)
     var desktop by mutableStateOf(false)
+    var loading by mutableStateOf(false)
+    var progress by mutableIntStateOf(0)
+    var findInfo by mutableStateOf("")
     var job: Job? = null
     /** تب بازیابی‌شده که هنوز بارگذاری نشده (با اولین انتخاب باز می‌شود). */
     var pendingUrl: String? = null
@@ -180,7 +207,16 @@ fun WebReaderScreen(onBack: () -> Unit) {
 
     val tabs = remember { mutableStateListOf<WebTab>() }
     var activeIdx by remember { mutableIntStateOf(0) }
-    var urlField by remember { mutableStateOf("") }
+    var urlTfv by remember { mutableStateOf(TextFieldValue("")) }
+    var urlFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    var findOpen by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var linkMenu by remember { mutableStateOf<String?>(null) }
+    var linkIsImage by remember { mutableStateOf(false) }
+    // مرجع توابعی که بعداً تعریف می‌شوند (برای پنجره‌های جدید/بستن پاپ‌آپ)
+    val tabFactory = remember { arrayOfNulls<() -> WebTab>(1) }
+    val closeRef = remember { arrayOfNulls<(WebTab) -> Unit>(1) }
     var restored by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var tabsOpen by remember { mutableStateOf(false) }
@@ -203,6 +239,17 @@ fun WebReaderScreen(onBack: () -> Unit) {
     val desktopUa = remember {
         val ver = Regex("Chrome/([\\d.]+)").find(mobileUa)?.groupValues?.get(1) ?: "124.0.0.0"
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$ver Safari/537.36"
+    }
+
+    fun copyText(text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("url", text))
+        android.widget.Toast.makeText(context, "کپی شد", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    fun shareText(text: String) {
+        val i = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }
+        context.startActivity(Intent.createChooser(i, "اشتراک‌گذاری").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     // ── ادامه خواندن: ثبت بازدید و بازگردانی موقعیت اسکرول ──
@@ -260,7 +307,11 @@ fun WebReaderScreen(onBack: () -> Unit) {
         wv.settings.loadsImagesAutomatically = true
         wv.settings.blockNetworkImage = false
         wv.settings.javaScriptCanOpenWindowsAutomatically = false
-        wv.settings.setSupportMultipleWindows(false)
+        wv.settings.setSupportMultipleWindows(true)        // target=_blank → تب جدید (با پاپ‌آپ‌بند)
+        wv.settings.setSupportZoom(true)                    // بزرگ‌نمایی با دو انگشت
+        wv.settings.builtInZoomControls = true
+        wv.settings.displayZoomControls = false
+        wv.settings.databaseEnabled = true
         wv.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         wv.settings.userAgentString = mobileUa
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
@@ -283,23 +334,69 @@ fun WebReaderScreen(onBack: () -> Unit) {
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) tab.userTouched = true
             false
         }
+        // نگه‌داشتن روی لینک/تصویر: منوی باز کردن در تب جدید، کپی، اشتراک‌گذاری
+        wv.setOnLongClickListener {
+            val r = wv.hitTestResult
+            val extra = r.extra
+            val isImage = r.type == WebView.HitTestResult.IMAGE_TYPE
+            val isLink = r.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                r.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+            if (!extra.isNullOrBlank() && (isImage || isLink) && !extra.startsWith("data:")) {
+                linkIsImage = isImage
+                linkMenu = extra
+                true
+            } else false
+        }
+        wv.setFindListener { ordinal, count, _ ->
+            tab.findInfo = if (count == 0) "۰" else "${ordinal + 1}/$count"
+        }
 
         wv.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (!isInternal(view.url) && !title.isNullOrBlank()) tab.title = title
+            }
+
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (isInternal(view.url)) return
+                tab.progress = newProgress
+                tab.loading = newProgress < 100
+            }
+
+            // target=_blank / window.open: فقط با لمس کاربر تب جدید باز می‌شود (پاپ‌آپ‌بند)
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                if (!isUserGesture) return false
+                val nt = tabFactory[0]?.invoke() ?: return false
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                transport.webView = nt.webView
+                resultMsg.sendToTarget()
+                activeIdx = tabs.lastIndex
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView) {
+                scope.launch { closeRef[0]?.invoke(tab) }
             }
         }
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 // لینک‌های ouo.io?s=... → مستقیم به مقصد
-                LinkRewriter.rewrite(request.url.toString())?.let { view.loadUrl(it); return true }
+                LinkRewriter.rewrite(request.url.toString())?.let { tab.pageHost[0] = null; view.loadUrl(it); return true }
                 val scheme = request.url.scheme
-                return scheme != "http" && scheme != "https"
+                if (scheme != "http" && scheme != "https") return true
+                // ریدایرکت تبلیغاتی با جاوااسکریپت (بدون لمس کاربر، به دامنه‌ی بی‌ربط)
+                if (request.isForMainFrame && !request.isRedirect &&
+                    AdBlocker.looksLikeAdNavigation(request.url, tab.pageHost[0], request.hasGesture())
+                ) {
+                    tab.status = "ریدایرکت تبلیغاتی مسدود شد"
+                    return true
+                }
+                return false
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
+                    tab.loading = false
                     tab.status = "خطا در بارگذاری صفحه: ${error.description}"
                 } else {
                     AppLogger.error(context, TAG, "resource error ${error.errorCode} ${error.description}: ${request.url}")
@@ -324,8 +421,20 @@ fun WebReaderScreen(onBack: () -> Unit) {
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                LinkRewriter.rewrite(url)?.let { view.stopLoading(); view.loadUrl(it); return }
+                LinkRewriter.rewrite(url)?.let {
+                    tab.pageHost[0] = null
+                    view.stopLoading(); view.loadUrl(it); return
+                }
+                // صفحه‌ی تبلیغاتی: در تب تازه‌ساخته‌ی پاپ‌آپ، تب بسته می‌شود؛ وگرنه فقط بارگذاری قطع می‌شود
+                if (AdBlocker.isAdHost(url)) {
+                    view.stopLoading()
+                    if (tab.url.isBlank()) scope.launch { closeRef[0]?.invoke(tab) }
+                    else tab.status = "صفحه‌ی تبلیغاتی مسدود شد"
+                    return
+                }
                 if (isInternal(url)) return   // صفحه خوش‌آمد
+                tab.loading = true
+                tab.progress = 5
                 view.evaluateJavascript(LinkRewriter.JS, null)
                 view.evaluateJavascript(ReaderScripts.SCROLL_JS, null)
                 tab.restoreJob?.cancel()
@@ -336,6 +445,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 tab.running = false
                 tab.total = 0; tab.done = 0; tab.failed = 0; tab.translatedCount = 0
                 tab.showingOriginal = false
+                tab.findInfo = ""
                 tab.url = url                       // آخرین آدرس تب (ذخیره می‌شود)
                 tab.pageHost[0] = try { android.net.Uri.parse(url).host?.lowercase() } catch (e: Exception) { null }
                 if (adBlockFlag.get()) view.evaluateJavascript(AdBlocker.COSMETIC_JS, null)
@@ -343,7 +453,19 @@ fun WebReaderScreen(onBack: () -> Unit) {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                tab.loading = false
                 if (isInternal(url)) return
+                tab.progress = 100
+                CookieManager.getInstance().flush()          // کوکی‌ها (مثل cf_clearance) ماندگار شوند
+                // صفحه‌ی تأیید Cloudflare/کپچا: هیچ دخالتی نمی‌کنیم تا تأیید بدون مشکل کامل شود
+                val ttl = (view.title ?: "").lowercase()
+                val challenge = AdBlocker.isChallengeHost(url) || ttl.contains("just a moment") ||
+                    ttl.contains("attention required") || ttl.contains("checking your browser") ||
+                    ttl.contains("ddos-guard") || ttl.contains("verify you are human")
+                if (challenge) {
+                    tab.status = "تأیید امنیتی (Cloudflare/کپچا): چند ثانیه صبر کنید یا اگر تیک آمد آن را بزنید؛ بعد از تأیید صفحه خودکار باز می‌شود."
+                    return
+                }
                 view.evaluateJavascript(LinkRewriter.JS, null)
                 view.evaluateJavascript(ReaderScripts.SCROLL_JS, null)
                 if (adBlockFlag.get()) view.evaluateJavascript(AdBlocker.COSMETIC_JS, null)
@@ -368,7 +490,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
         if (idx !in tabs.indices) return
         activeIdx = idx
         val t = tabs[idx]
-        t.pendingUrl?.let { t.pendingUrl = null; t.webView.loadUrl(it) }
+        t.pendingUrl?.let { t.pendingUrl = null; t.pageHost[0] = null; t.webView.loadUrl(it) }
     }
 
     fun destroyTab(t: WebTab) {
@@ -378,9 +500,14 @@ fun WebReaderScreen(onBack: () -> Unit) {
         t.webView.destroy()
     }
 
-    fun newTab() {
+    fun newTab(url: String? = null) {
         val t = createTab()
-        t.webView.loadWelcome(history)
+        if (url == null) {
+            t.webView.loadWelcome(history)
+        } else {
+            t.pageHost[0] = null
+            t.webView.loadUrl(LinkRewriter.rewrite(url) ?: url)
+        }
         activeIdx = tabs.lastIndex
     }
 
@@ -403,6 +530,9 @@ fun WebReaderScreen(onBack: () -> Unit) {
             openTab(newActive)
         }
     }
+
+    tabFactory[0] = { createTab() }
+    closeRef[0] = { t -> val i = tabs.indexOf(t); if (i >= 0) closeTab(i) }
 
     fun tabsJson(): String = JSONObject()
         .put("active", activeIdx)
@@ -464,7 +594,10 @@ fun WebReaderScreen(onBack: () -> Unit) {
         }
     }
     // فیلد آدرس همیشه آدرس تب فعال را نشان می‌دهد
-    LaunchedEffect(active?.id, active?.url) { urlField = active?.url ?: "" }
+    // وقتی کاربر در فیلد نمی‌نویسد، فقط دامنه نشان داده می‌شود (مثل مرورگر)
+    LaunchedEffect(active?.id, active?.url, urlFocused) {
+        if (!urlFocused) urlTfv = TextFieldValue(displayUrl(active?.url))
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -474,6 +607,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 SettingsStore.setWebTabs(context, json)
                 SettingsStore.setHistory(context, hist)
             }
+            CookieManager.getInstance().flush()
             tabs.toList().forEach { destroyTab(it) }
             translator.close()
         }
@@ -502,7 +636,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
 
     fun loadUrl() {
         val t = active ?: return
-        val input = urlField.trim()
+        val input = urlTfv.text.trim()
         if (input.isEmpty()) return
         val target = when {
             input.startsWith("http://") || input.startsWith("https://") -> input
@@ -512,6 +646,8 @@ fun WebReaderScreen(onBack: () -> Unit) {
             else -> "https://$input"
         }
         t.pendingUrl = null
+        t.pageHost[0] = null          // ریدایرکت‌های درخواست خود کاربر مسدود نشوند
+        focusManager.clearFocus()
         t.webView.loadUrl(LinkRewriter.rewrite(target) ?: target)
     }
 
@@ -551,14 +687,17 @@ fun WebReaderScreen(onBack: () -> Unit) {
                     SettingsStore.colloquialFlow(context).first()
                 )
 
-                val slots = Semaphore(2)   // حداکثر ۲ تصویر همزمان (حافظه)
+                val slots = Semaphore(4)   // دانلود/ترجمه‌ی شبکه موازی؛ مرحله‌ی سنگین OCR جداگانه روی ۲ تصویر محدود است
                 coroutineScope {
                     order.map { (id, url) ->
                         async {
                             slots.withPermit {
                                 val cookie = CookieManager.getInstance().getCookie(url)
                                     ?: CookieManager.getInstance().getCookie(pageUrl)
-                                when (val res = translator.process(url, pageUrl, ua, cookie, srcLang, opacity)) {
+                                when (val res = translator.process(
+                                    url, pageUrl, ua, cookie, srcLang, opacity,
+                                    pageFetch = { u -> PageFetcher.fetch(webView, u) }
+                                )) {
                                     is ChapterImageResult.Done -> {
                                         tab.overlayFiles[id] = res.file
                                         val data = res.file.readText()
@@ -610,35 +749,80 @@ fun WebReaderScreen(onBack: () -> Unit) {
             IconButton(onClick = { leave() }, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = "بازگشت")
             }
-            Box(
-                contentAlignment = Alignment.CenterStart,
+            // ── نوار آدرس شبیه مرورگر: قفل | آدرس | بارگذاری/توقف ──
+            val cur0 = active
+            val hasUrl = !cur0?.url.isNullOrBlank()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1f)
                     .height(38.dp)
                     .clip(RoundedCornerShape(19.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 14.dp)
+                    .padding(start = 12.dp, end = 4.dp)
             ) {
-                BasicTextField(
-                    value = urlField,
-                    onValueChange = { urlField = it },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 14.sp,
-                        textDirection = TextDirection.Ltr
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { loadUrl() }),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (urlField.isEmpty()) {
-                    Text(
-                        "آدرس چپتر را وارد یا paste کنید",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 14.sp,
-                        maxLines = 1
+                if (hasUrl && !urlFocused) {
+                    val secure = cur0?.url?.startsWith("https://") == true
+                    Icon(
+                        if (secure) Icons.Filled.Lock else Icons.Filled.Warning,
+                        contentDescription = if (secure) "اتصال امن" else "اتصال ناامن",
+                        tint = if (secure) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    BasicTextField(
+                        value = urlTfv,
+                        onValueChange = { urlTfv = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 14.sp,
+                            textDirection = TextDirection.Ltr
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { loadUrl() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { st ->
+                                if (st.isFocused && !urlFocused) {
+                                    // با فوکوس، آدرس کامل نشان داده و همه‌ی آن انتخاب می‌شود
+                                    val full = active?.url.orEmpty()
+                                    urlTfv = TextFieldValue(full, TextRange(0, full.length))
+                                }
+                                urlFocused = st.isFocused
+                            }
+                    )
+                    if (urlTfv.text.isEmpty()) {
+                        Text(
+                            "جستجو یا آدرس را وارد کنید",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 14.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        val t = active
+                        when {
+                            urlFocused -> loadUrl()
+                            t != null && t.loading -> { t.webView.stopLoading(); t.loading = false }
+                            else -> t?.webView?.reload()
+                        }
+                    },
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        when {
+                            urlFocused -> Icons.Filled.Search
+                            active?.loading == true -> Icons.Filled.Close
+                            else -> Icons.Filled.Refresh
+                        },
+                        contentDescription = "برو / توقف / بارگذاری مجدد",
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -693,14 +877,21 @@ fun WebReaderScreen(onBack: () -> Unit) {
                     )
                 }
             }
-            IconButton(onClick = { loadUrl() }, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Filled.Search, contentDescription = "برو")
-            }
             Box {
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "منو")
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("عقب") },
+                        enabled = active?.webView?.canGoBack() == true,
+                        onClick = { menuOpen = false; active?.webView?.goBack() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("جلو") },
+                        enabled = active?.webView?.canGoForward() == true,
+                        onClick = { menuOpen = false; active?.webView?.goForward() }
+                    )
                     DropdownMenuItem(
                         text = { Text("تب جدید") },
                         onClick = { menuOpen = false; newTab() }
@@ -710,12 +901,22 @@ fun WebReaderScreen(onBack: () -> Unit) {
                         onClick = { menuOpen = false; closeTab(activeIdx) }
                     )
                     DropdownMenuItem(
-                        text = { Text("سابقه") },
-                        onClick = { menuOpen = false; historyOpen = true }
+                        text = { Text("جستجو در صفحه") },
+                        onClick = { menuOpen = false; findOpen = true }
                     )
                     DropdownMenuItem(
-                        text = { Text("بارگذاری مجدد") },
-                        onClick = { menuOpen = false; active?.webView?.reload() }
+                        text = { Text("کپی لینک صفحه") },
+                        enabled = !active?.url.isNullOrBlank(),
+                        onClick = { menuOpen = false; active?.url?.let { copyText(it) } }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("اشتراک‌گذاری") },
+                        enabled = !active?.url.isNullOrBlank(),
+                        onClick = { menuOpen = false; active?.url?.let { shareText(it) } }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("سابقه") },
+                        onClick = { menuOpen = false; historyOpen = true }
                     )
                     DropdownMenuItem(
                         text = { Text(if (active?.desktop == true) "نسخه موبایل" else "نسخه دسکتاپ") },
@@ -729,6 +930,62 @@ fun WebReaderScreen(onBack: () -> Unit) {
                         }
                     )
                 }
+            }
+        }
+
+        // ── نوار پیشرفت باریک (جای ثابت تا صفحه نپرد) ──
+        Box(Modifier.fillMaxWidth().height(2.dp)) {
+            val c = active
+            if (c != null && c.loading) {
+                LinearProgressIndicator(
+                    progress = { c.progress.coerceIn(3, 100) / 100f },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        // ── جستجو در صفحه ──
+        if (findOpen) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 8.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(17.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 12.dp)
+                ) {
+                    BasicTextField(
+                        value = findQuery,
+                        onValueChange = {
+                            findQuery = it
+                            val w = active?.webView
+                            if (it.isBlank()) w?.clearMatches() else w?.findAllAsync(it)
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (findQuery.isEmpty()) {
+                        Text("جستجو در صفحه", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                    }
+                }
+                Text(active?.findInfo.orEmpty(), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 6.dp))
+                IconButton(onClick = { active?.webView?.findNext(false) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "قبلی")
+                }
+                IconButton(onClick = { active?.webView?.findNext(true) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "بعدی")
+                }
+                IconButton(
+                    onClick = { active?.webView?.clearMatches(); findOpen = false; findQuery = "" },
+                    modifier = Modifier.size(36.dp)
+                ) { Icon(Icons.Filled.Close, contentDescription = "بستن جستجو") }
             }
         }
 
@@ -815,11 +1072,34 @@ fun WebReaderScreen(onBack: () -> Unit) {
             history = history,
             onOpen = { url ->
                 historyOpen = false
-                active?.let { t -> t.pendingUrl = null; t.webView.loadUrl(url) }
+                active?.let { t -> t.pendingUrl = null; t.pageHost[0] = null; t.webView.loadUrl(url) }
             },
             onDelete = { url -> history = history.filter { it.url != url } },
             onClear = { history = emptyList() },
             onDismiss = { historyOpen = false }
+        )
+    }
+
+    // ── منوی نگه‌داشتن روی لینک/تصویر ──
+    linkMenu?.let { link ->
+        AlertDialog(
+            onDismissRequest = { linkMenu = null },
+            title = { Text(if (linkIsImage) "تصویر" else "لینک", fontSize = 16.sp) },
+            text = {
+                Column {
+                    Text(link, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { linkMenu = null; newTab(link) }) { Text("باز کردن در تب جدید") }
+                    TextButton(onClick = {
+                        linkMenu = null
+                        active?.let { t -> t.pendingUrl = null; t.pageHost[0] = null; t.webView.loadUrl(LinkRewriter.rewrite(link) ?: link) }
+                    }) { Text("باز کردن در همین تب") }
+                    TextButton(onClick = { linkMenu = null; copyText(link) }) { Text("کپی آدرس") }
+                    TextButton(onClick = { linkMenu = null; shareText(link) }) { Text("اشتراک‌گذاری") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { linkMenu = null }) { Text("بستن") } }
         )
     }
 

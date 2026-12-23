@@ -51,6 +51,23 @@ object ReaderScripts {
     if (nw === 0 && hasLazy(img)) return true;
     return r.width >= 250 && r.height >= 120;
   }
+  // دریافت تصویر از داخل صفحه (کوکی/TLS خود مرورگر)؛ نتیجه با تکه‌های base64 به اندروید می‌رسد
+  window.MT_fetchImg = function(rid, url){
+    var CH = 400000;
+    fetch(url, {credentials: 'include', referrer: location.href})
+      .then(function(r){ if (!r.ok) throw new Error('http' + r.status); return r.blob(); })
+      .then(function(b){
+        var fr = new FileReader();
+        fr.onload = function(){
+          var s = String(fr.result), data = s.substring(s.indexOf(',') + 1);
+          var parts = Math.max(1, Math.ceil(data.length / CH));
+          for (var i = 0; i < parts; i++) MTBridge.onFetchChunk(rid, i, parts, data.substring(i * CH, (i + 1) * CH));
+        };
+        fr.onerror = function(){ try { MTBridge.onFetchError(rid, 'read'); } catch(x){} };
+        fr.readAsDataURL(b);
+      })
+      .catch(function(e){ try { MTBridge.onFetchError(rid, String(e)); } catch(x){} });
+  };
   window.MT_scan = function(){
     var sel = document.querySelectorAll('.reading-content img, .wp-manga-chapter-img, #readerarea img, .chapter-content img, .container-chapter-reader img');
     var imgs = sel.length >= 2 ? Array.prototype.slice.call(sel) : Array.prototype.slice.call(document.images);

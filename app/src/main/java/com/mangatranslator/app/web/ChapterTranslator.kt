@@ -12,6 +12,11 @@ import com.mangatranslator.app.translation.Lang
 import com.mangatranslator.app.translation.TranslationManager
 import com.mangatranslator.app.util.AppLogger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import org.json.JSONArray
@@ -33,6 +38,8 @@ sealed class ChapterImageResult {
 class ChapterTranslator(private val context: Context) {
 
     private val ocr = OcrProcessor()
+    /** سقف تصاویری که همزمان دانلود/دیکد/OCR می‌شوند (حافظه). */
+    private val ocrGate = Semaphore(2)
     private val translator = TranslationManager(context)
     val dir: File = File(context.cacheDir, "webreader").apply { mkdirs() }
 
@@ -60,33 +67,27 @@ class ChapterTranslator(private val context: Context) {
         userAgent: String,
         cookie: String?,
         srcLang: String,
-        @Suppress("UNUSED_PARAMETER") overlayOpacity: Float
+        @Suppress("UNUSED_PARAMETER") overlayOpacity: Float,
+        /** دریافت تصویر از داخل خود صفحه (با کوکی و TLS خود مرورگر؛ برای عبور از Cloudflare). */
+        pageFetch: (suspend (String) -> ByteArray?)? = null
     ): ChapterImageResult = withContext(Dispatchers.Default) {
         val out = fileFor(url, srcLang)
         if (out.exists() && out.length() > 0) return@withContext ChapterImageResult.Done(out)
 
-        val bytes = ImageDownloader.download(url, referer, userAgent, cookie)
-        if (bytes == null) {
-            AppLogger.error(context, TAG, "download failed: $url")
-            return@withContext ChapterImageResult.Failed
-        }
-        val bmp = decodeMutable(bytes)
-        if (bmp == null) {
-            AppLogger.error(context, TAG, "decode failed: $url")
-            return@withContext ChapterImageResult.Failed
-        }
-
         try {
-            val w = bmp.width
-            val h = bmp.height
-            val blocks = ocrTiles(bmp, ocrScriptForLangCode(srcLang))
-            bmp.recycle()
+            // مرحله‌ی سنگین (حافظه/CPU): دانلود + دیکد + OCR؛ فقط ۲ تصویر همزمان
+            val ocrRes = ocrStage(url, referer, userAgent, cookie, srcLang, pageFetch)
+                ?: return@withContext ChapterImageResult.Failed
+            val blocks = ocrRes.blocks
             if (blocks.isEmpty()) return@withContext ChapterImageResult.NoText
 
+            // مرحله‌ی شبکه: ترجمه؛ بدون نگه‌داشتن تصویر در حافظه، پس تصاویر بیشتری همزمان پیش می‌روند
             val translations = arrayOfNulls<String>(blocks.size)
             translator.translateAll(blocks.map { it.text }, srcLang, Lang.PERSIAN)
                 .collect { (i, tr) -> translations[i] = tr }
 
+            val w = ocrRes.w
+            val h = ocrRes.h
             val arr = JSONArray()
             for (i in blocks.indices) {
                 val tr = translations[i] ?: continue
@@ -111,10 +112,56 @@ class ChapterTranslator(private val context: Context) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             AppLogger.error(context, TAG, "process failed: $url", e)
             ChapterImageResult.Failed
-        } finally {
-            if (!bmp.isRecycled) bmp.recycle()
         }
     }
+
+    private class OcrResult(val w: Int, val h: Int, val blocks: List<RecognizedBlock>)
+
+    /** null = دانلود/دیکد ناموفق؛ blocks خالی = متنی پیدا نشد. */
+    private suspend fun ocrStage(
+        url: String, referer: String, userAgent: String, cookie: String?, srcLang: String,
+        pageFetch: (suspend (String) -> ByteArray?)?
+    ): OcrResult? = ocrGate.withPermit {
+        val bytes = fetchBytes(url, referer, userAgent, cookie, pageFetch)
+        if (bytes == null) {
+            AppLogger.error(context, TAG, "download failed: $url")
+            return@withPermit null
+        }
+        val bmp = decodeMutable(bytes)
+        if (bmp == null) {
+            AppLogger.error(context, TAG, "decode failed: $url")
+            return@withPermit null
+        }
+        try {
+            OcrResult(bmp.width, bmp.height, ocrTiles(bmp, ocrScriptForLangCode(srcLang)))
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /**
+     * ترتیب دریافت: اگر تصویر هم‌دامنه‌ی صفحه است، اول از داخل خود صفحه (WebView)، چون کوکی/TLS مرورگر
+     * معتبر است و Cloudflare مشکلی نمی‌گیرد؛ در غیر این صورت اول OkHttp و بعد صفحه.
+     */
+    private suspend fun fetchBytes(
+        url: String, referer: String, userAgent: String, cookie: String?,
+        pageFetch: (suspend (String) -> ByteArray?)?
+    ): ByteArray? {
+        val same = sameBaseDomain(url, referer)
+        if (same && pageFetch != null) pageFetch(url)?.let { return it }
+        ImageDownloader.download(url, referer, userAgent, cookie)?.let { return it }
+        if (!same && pageFetch != null) return pageFetch(url)
+        return null
+    }
+
+    private fun sameBaseDomain(a: String, b: String): Boolean = try {
+        fun base(u: String): String {
+            val h = java.net.URI(u).host?.lowercase() ?: return ""
+            val p = h.split('.')
+            return if (p.size <= 2) h else p.takeLast(2).joinToString(".")
+        }
+        base(a).isNotEmpty() && base(a) == base(b)
+    } catch (e: Exception) { false }
 
     /** دیکد با سقف حافظه (حدود ۱۶ میلیون پیکسل) تا تصاویر خیلی بلند OOM نشوند. */
     private fun decodeMutable(bytes: ByteArray): Bitmap? {
@@ -133,30 +180,37 @@ class ChapterTranslator(private val context: Context) {
         return decoded.copy(Bitmap.Config.ARGB_8888, true).also { decoded.recycle() }
     }
 
+    private class Tile(val y: Int, val bottom: Int, val isLast: Boolean)
+
     /**
-     * OCR تکه‌تکه برای تصاویر بلند: هر تکه ۱۶۰۰ پیکسل ارتفاع با ۱۶۰ پیکسل هم‌پوشانی.
+     * OCR تکه‌تکه برای تصاویر بلند: هر تکه ۱۶۰۰ پیکسل ارتفاع با ۱۶۰ پیکسل هم‌پوشانی؛ ۲ تکه همزمان.
      * هر بلاک فقط در تکه‌ای نگه داشته می‌شود که مرکزش در «ناحیه مالکیت» آن تکه است،
      * پس متن‌های ناحیه هم‌پوشانی دوبار ترجمه نمی‌شوند.
      */
-    private suspend fun ocrTiles(bmp: Bitmap, script: OcrScript): List<RecognizedBlock> {
+    private suspend fun ocrTiles(bmp: Bitmap, script: OcrScript): List<RecognizedBlock> = coroutineScope {
         val w = bmp.width
         val h = bmp.height
-        val result = mutableListOf<RecognizedBlock>()
+        val tiles = ArrayList<Tile>()
         var y = 0
         while (y < h) {
             val bottom = minOf(y + TILE_H, h)
-            val isLast = bottom >= h
-            val blocks = ocr.recognize(bmp, script, Rect(0, y, w, bottom))
-            val ownTop = if (y == 0) 0 else y + OVERLAP / 2
-            val ownBottom = if (isLast) h else bottom - OVERLAP / 2
-            blocks.filterTo(result) {
-                val c = (it.boundingBox.top + it.boundingBox.bottom) / 2
-                c >= ownTop && c < ownBottom
-            }
-            if (isLast) break
+            val last = bottom >= h
+            tiles.add(Tile(y, bottom, last))
+            if (last) break
             y += TILE_H - OVERLAP
         }
-        return result
+        val gate = Semaphore(2)
+        tiles.map { t ->
+            async {
+                val blocks = gate.withPermit { ocr.recognize(bmp, script, Rect(0, t.y, w, t.bottom)) }
+                val ownTop = if (t.y == 0) 0 else t.y + OVERLAP / 2
+                val ownBottom = if (t.isLast) h else t.bottom - OVERLAP / 2
+                blocks.filter {
+                    val c = (it.boundingBox.top + it.boundingBox.bottom) / 2
+                    c >= ownTop && c < ownBottom
+                }
+            }
+        }.awaitAll().flatten()
     }
 
     /** ترجمه‌ی اصلاح‌شده‌ی یک حباب را برای دفعات بعد (و چپترهای دیگر) به خاطر می‌سپارد. */

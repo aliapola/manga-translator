@@ -79,7 +79,7 @@ object SettingsStore {
     }
 
     /** ایمیل پیش‌فرض MyMemory (سقف روزانه ۵۰٬۰۰۰ کلمه). در تنظیمات قابل تغییر است. */
-    const val DEFAULT_MYMEMORY_EMAIL = "liupohalipofaw@gmail.com"
+    const val DEFAULT_MYMEMORY_EMAIL = "lipofdigjifiygf@gmail.com"
 
     /** Optional contact email for MyMemory - raises the free daily quota from 5,000 to 50,000 words. Not an account. */
     fun myMemoryEmailFlow(context: Context): Flow<String> =
