@@ -177,6 +177,10 @@ private class WebTab(val id: Int, val webView: WebView) {
     var desktop by mutableStateOf(false)
     var loading by mutableStateOf(false)
     var progress by mutableIntStateOf(0)
+    /** درحال تأیید Cloudflare/کپچا: در این حالت هیچ مسدودسازی یا تزریقی انجام نمی‌شود. */
+    @Volatile var challenge = false
+    var challengeCount = 0
+    var autoSwitched = false
     var findInfo by mutableStateOf("")
     var job: Job? = null
     /** تب بازیابی‌شده که هنوز بارگذاری نشده (با اولین انتخاب باز می‌شود). */
@@ -230,15 +234,26 @@ fun WebReaderScreen(onBack: () -> Unit) {
 
     val active: WebTab? = tabs.getOrNull(activeIdx)
 
-    // User-Agent شبیه Chrome موبایل (UA پیش‌فرض WebView بعضی سایت‌ها را به رد تصویر وامی‌دارد)
-    val mobileUa = remember {
-        WebSettings.getDefaultUserAgent(context)
-            .replace("; wv", "")
-            .replace(Regex("Version/\\d+\\.\\d+\\s?"), "")
+    // حالت‌های مرورگر (برای عبور از Cloudflare):
+    //  0 = User-Agent اصلی WebView (هماهنگ‌ترین با اثر انگشت واقعی مرورگر؛ پیش‌فرض)
+    //  1 = Chrome موبایل (نشانه‌های wv حذف می‌شود)   2 = دسکتاپ
+    val defaultUa = remember { WebSettings.getDefaultUserAgent(context) }
+    val chromeMobileUa = remember {
+        defaultUa.replace("; wv", "").replace(Regex("Version/\\d+\\.\\d+\\s?"), "")
     }
     val desktopUa = remember {
-        val ver = Regex("Chrome/([\\d.]+)").find(mobileUa)?.groupValues?.get(1) ?: "124.0.0.0"
+        val ver = Regex("Chrome/([\\d.]+)").find(chromeMobileUa)?.groupValues?.get(1) ?: "124.0.0.0"
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$ver Safari/537.36"
+    }
+    var uaMode by remember { mutableIntStateOf(0) }
+    fun uaFor(mode: Int) = when (mode) { 1 -> chromeMobileUa; 2 -> desktopUa; else -> defaultUa }
+    fun uaModeName(mode: Int) = when (mode) { 1 -> "Chrome موبایل"; 2 -> "دسکتاپ"; else -> "پیش‌فرض WebView" }
+
+    fun setUaMode(mode: Int, reload: Boolean) {
+        uaMode = mode
+        scope.launch { SettingsStore.setUaMode(context, mode) }
+        tabs.forEach { it.webView.settings.userAgentString = uaFor(mode) }
+        if (reload) active?.webView?.reload()
     }
 
     fun copyText(text: String) {
@@ -313,7 +328,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
         wv.settings.displayZoomControls = false
         wv.settings.databaseEnabled = true
         wv.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        wv.settings.userAgentString = mobileUa
+        wv.settings.userAgentString = uaFor(uaMode)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
             WebSettingsCompat.setRequestedWithHeaderOriginAllowList(wv.settings, emptySet())
         }
@@ -383,7 +398,9 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 // لینک‌های ouo.io?s=... → مستقیم به مقصد
                 LinkRewriter.rewrite(request.url.toString())?.let { tab.pageHost[0] = null; view.loadUrl(it); return true }
                 val scheme = request.url.scheme
-                if (scheme != "http" && scheme != "https") return true
+                // about/data/blob/javascript: بخشی از کار صفحه‌ی تأیید Cloudflare/کپچا است؛ مسدود نمی‌شود
+                if (scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript") return false
+                if (scheme != "http" && scheme != "https") return true       // intent:// market:// و …
                 // ریدایرکت تبلیغاتی با جاوااسکریپت (بدون لمس کاربر، به دامنه‌ی بی‌ربط)
                 if (request.isForMainFrame && !request.isRedirect &&
                     AdBlocker.looksLikeAdNavigation(request.url, tab.pageHost[0], request.hasGesture())
@@ -414,7 +431,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 // مسدودسازی تبلیغات (فقط زیرمنابع؛ ناوبری اصلی هرگز)
-                if (adBlockFlag.get() && !request.isForMainFrame && AdBlocker.shouldBlock(request.url, tab.pageHost[0])) {
+                if (!tab.challenge && adBlockFlag.get() && !request.isForMainFrame && AdBlocker.shouldBlock(request.url, tab.pageHost[0])) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 return null
@@ -435,8 +452,8 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 if (isInternal(url)) return   // صفحه خوش‌آمد
                 tab.loading = true
                 tab.progress = 5
-                view.evaluateJavascript(LinkRewriter.JS, null)
-                view.evaluateJavascript(ReaderScripts.SCROLL_JS, null)
+                // عمداً اینجا هیچ اسکریپتی تزریق نمی‌کنیم: ممکن است صفحه‌ی تأیید Cloudflare باشد؛
+                // تزریق فقط بعد از اتمام صفحه و غیر‌تأیید بودن آن انجام می‌شود (onPageFinished).
                 tab.restoreJob?.cancel()
                 tab.userTouched = false
                 tab.trackScroll = false
@@ -448,7 +465,6 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 tab.findInfo = ""
                 tab.url = url                       // آخرین آدرس تب (ذخیره می‌شود)
                 tab.pageHost[0] = try { android.net.Uri.parse(url).host?.lowercase() } catch (e: Exception) { null }
-                if (adBlockFlag.get()) view.evaluateJavascript(AdBlocker.COSMETIC_JS, null)
                 tab.status = "در حال بارگذاری صفحه…"
             }
 
@@ -463,9 +479,27 @@ fun WebReaderScreen(onBack: () -> Unit) {
                     ttl.contains("attention required") || ttl.contains("checking your browser") ||
                     ttl.contains("ddos-guard") || ttl.contains("verify you are human")
                 if (challenge) {
-                    tab.status = "تأیید امنیتی (Cloudflare/کپچا): چند ثانیه صبر کنید یا اگر تیک آمد آن را بزنید؛ بعد از تأیید صفحه خودکار باز می‌شود."
+                    tab.challenge = true
+                    tab.challengeCount++
+                    if (tab.challengeCount >= 3 && !tab.autoSwitched) {
+                        // حلقه‌ی تأیید: یک‌بار خودکار حالت مرورگر را عوض می‌کنیم و دوباره امتحان می‌کنیم
+                        tab.autoSwitched = true
+                        tab.challengeCount = 0
+                        val next = (uaMode + 1) % 3
+                        setUaMode(next, reload = false)
+                        tab.status = "حلقه‌ی تأیید Cloudflare؛ حالت مرورگر خودکار به «${uaModeName(next)}» عوض شد…"
+                        view.reload()
+                        return
+                    }
+                    tab.status = if (tab.challengeCount >= 2)
+                        "هنوز در تأیید Cloudflare هستید. اگر تیک آمد آن را بزنید؛ اگر حلقه شد از منو «حالت مرورگر» را عوض کنید و VPN را ثابت نگه دارید."
+                    else
+                        "تأیید امنیتی (Cloudflare/کپچا): چند ثانیه صبر کنید یا اگر تیک آمد آن را بزنید؛ بعد از تأیید صفحه خودکار باز می‌شود."
                     return
                 }
+                tab.challenge = false
+                tab.challengeCount = 0
+                tab.autoSwitched = false
                 view.evaluateJavascript(LinkRewriter.JS, null)
                 view.evaluateJavascript(ReaderScripts.SCROLL_JS, null)
                 if (adBlockFlag.get()) view.evaluateJavascript(AdBlocker.COSMETIC_JS, null)
@@ -544,6 +578,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
     // ── بازیابی تب‌ها هنگام ورود (آخرین URL و ساختار تب‌ها) ──
     LaunchedEffect(Unit) {
         translator.cleanup(3L * 24 * 60 * 60 * 1000)
+        uaMode = SettingsStore.uaModeFlow(context).first()
         history = ReadingData.parseHistory(SettingsStore.historyFlow(context).first())
         val saved = SettingsStore.webTabsFlow(context).first()
         val entries = ArrayList<Pair<String, String>>()
@@ -919,14 +954,11 @@ fun WebReaderScreen(onBack: () -> Unit) {
                         onClick = { menuOpen = false; historyOpen = true }
                     )
                     DropdownMenuItem(
-                        text = { Text(if (active?.desktop == true) "نسخه موبایل" else "نسخه دسکتاپ") },
+                        text = { Text("حالت مرورگر: ${uaModeName(uaMode)}") },
                         onClick = {
                             menuOpen = false
-                            active?.let { t ->
-                                t.desktop = !t.desktop
-                                t.webView.settings.userAgentString = if (t.desktop) desktopUa else mobileUa
-                                t.webView.reload()
-                            }
+                            // چرخش: پیش‌فرض WebView ← Chrome موبایل ← دسکتاپ (برای رفع حلقه‌ی Cloudflare)
+                            setUaMode((uaMode + 1) % 3, reload = true)
                         }
                     )
                 }
