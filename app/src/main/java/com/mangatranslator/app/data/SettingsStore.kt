@@ -26,6 +26,7 @@ object SettingsStore {
     private val KEY_MYMEMORY_EMAIL = stringPreferencesKey("mymemory_contact_email")
     private val KEY_COLLOQUIAL = booleanPreferencesKey("colloquial_persian")
     private val KEY_WEB_TABS = stringPreferencesKey("web_tabs")
+    private val KEY_BOTTOM_BAR = booleanPreferencesKey("web_bottom_bar")
     private val KEY_HISTORY = stringPreferencesKey("reading_history")
 
     const val DEFAULT_BUTTON_SIZE_DP = 56
@@ -119,5 +120,13 @@ object SettingsStore {
 
     suspend fun setHistory(context: Context, json: String) {
         context.applicationContext.dataStore.edit { prefs -> prefs[KEY_HISTORY] = json }
+    }
+
+    /** نمایش نوار پایین وب‌ریدر (پیش‌فرض: نمایش). */
+    fun bottomBarFlow(context: Context): Flow<Boolean> =
+        context.applicationContext.dataStore.data.map { prefs -> prefs[KEY_BOTTOM_BAR] ?: true }
+
+    suspend fun setBottomBar(context: Context, visible: Boolean) {
+        context.applicationContext.dataStore.edit { prefs -> prefs[KEY_BOTTOM_BAR] = visible }
     }
 }

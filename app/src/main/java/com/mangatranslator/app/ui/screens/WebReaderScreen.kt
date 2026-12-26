@@ -138,10 +138,10 @@ private suspend fun evalJs(wv: WebView, js: String): String? =
     }
 
 
-/** آدرس کوتاه‌شده مثل مرورگرها: فقط دامنه (بدون www). */
+/** آدرس برای نمایش در نوار: کامل، بدون http(s):// و www. (با هر تغییر صفحه عوض می‌شود). */
 private fun displayUrl(url: String?): String {
     if (url.isNullOrBlank()) return ""
-    return try { android.net.Uri.parse(url).host?.removePrefix("www.") ?: url } catch (e: Exception) { url }
+    return url.removePrefix("https://").removePrefix("http://").removePrefix("www.").trimEnd('/')
 }
 
 private fun isInternal(url: String?) = url == null || url.startsWith("about:") || url.startsWith("data:")
@@ -210,6 +210,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
     var urlFocused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     var findOpen by remember { mutableStateOf(false) }
+    var bottomBarVisible by remember { mutableStateOf(true) }
     var findQuery by remember { mutableStateOf("") }
     var linkMenu by remember { mutableStateOf<String?>(null) }
     var linkIsImage by remember { mutableStateOf(false) }
@@ -409,6 +410,12 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 return null
             }
 
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                if (isInternal(url)) return
+                tab.url = url
+                tab.pageHost[0] = try { android.net.Uri.parse(url).host?.lowercase() } catch (e: Exception) { null }
+            }
+
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 LinkRewriter.rewrite(url)?.let {
                     tab.pageHost[0] = null
@@ -444,6 +451,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 tab.loading = false
                 if (isInternal(url)) return
                 tab.progress = 100
+                tab.url = url
                 CookieManager.getInstance().flush()          // کوکی/نشست روی دیسک ذخیره شود (مثل مرورگر)
                 view.evaluateJavascript(LinkRewriter.JS, null)
                 view.evaluateJavascript(ReaderScripts.SCROLL_JS, null)
@@ -523,6 +531,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
     // ── بازیابی تب‌ها هنگام ورود (آخرین URL و ساختار تب‌ها) ──
     LaunchedEffect(Unit) {
         translator.cleanup(3L * 24 * 60 * 60 * 1000)
+        bottomBarVisible = SettingsStore.bottomBarFlow(context).first()
         history = ReadingData.parseHistory(SettingsStore.historyFlow(context).first())
         val saved = SettingsStore.webTabsFlow(context).first()
         val entries = ArrayList<Pair<String, String>>()
@@ -880,6 +889,14 @@ fun WebReaderScreen(onBack: () -> Unit) {
                         onClick = { menuOpen = false; findOpen = true }
                     )
                     DropdownMenuItem(
+                        text = { Text(if (bottomBarVisible) "مخفی کردن نوار پایین" else "نمایش نوار پایین") },
+                        onClick = {
+                            menuOpen = false
+                            bottomBarVisible = !bottomBarVisible
+                            scope.launch { SettingsStore.setBottomBar(context, bottomBarVisible) }
+                        }
+                    )
+                    DropdownMenuItem(
                         text = { Text("سابقه") },
                         onClick = { menuOpen = false; historyOpen = true }
                     )
@@ -971,7 +988,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
 
         // ── نوار پایین فشرده (وضعیت و دکمه‌های تب فعال) ──
         val cur = active
-        if (cur != null) {
+        if (cur != null && bottomBarVisible) {
             Surface(tonalElevation = 3.dp) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
                     if (cur.running && cur.total > 0) {

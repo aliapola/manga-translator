@@ -53,7 +53,7 @@ class ChapterTranslator(private val context: Context) {
     /** فایل کش (JSON مختصات و متن ترجمه‌ها). کلید شامل سبک (محاوره‌ای یا نه) است تا با تغییر تنظیمات دوباره ترجمه شود. */
     fun fileFor(url: String, srcLang: String): File {
         val md = MessageDigest.getInstance("MD5")
-            .digest("$url|$srcLang|v3|c${if (colloquial) 1 else 0}".toByteArray())
+            .digest("$url|$srcLang|v4|c${if (colloquial) 1 else 0}".toByteArray())
         return File(dir, md.joinToString("") { "%02x".format(it) } + ".json")
     }
 
@@ -133,7 +133,7 @@ class ChapterTranslator(private val context: Context) {
             return@withPermit null
         }
         try {
-            OcrResult(bmp.width, bmp.height, ocrTiles(bmp, ocrScriptForLangCode(srcLang)))
+            OcrResult(bmp.width, bmp.height, mergeBlocks(ocrTiles(bmp, ocrScriptForLangCode(srcLang)), srcLang))
         } finally {
             bmp.recycle()
         }
@@ -178,6 +178,66 @@ class ChapterTranslator(private val context: Context) {
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         if (decoded.isMutable) return decoded
         return decoded.copy(Bitmap.Config.ARGB_8888, true).also { decoded.recycle() }
+    }
+
+    /**
+     * خط‌های جداگانه‌ی یک حباب (که OCR گاهی جدا برمی‌گرداند) را در یک بلاک ادغام می‌کند:
+     * یک ترجمه‌ی کامل و یک کادر، به‌جای چند کادر کنار هم که روی هم می‌افتند.
+     */
+    private fun mergeBlocks(blocks: List<RecognizedBlock>, srcLang: String): List<RecognizedBlock> {
+        val n = blocks.size
+        if (n < 2) return blocks
+        val parent = IntArray(n) { it }
+        val size = IntArray(n) { 1 }
+        fun find(x: Int): Int {
+            var r = x
+            while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }
+            return r
+        }
+        for (i in 0 until n) for (j in i + 1 until n) {
+            if (!shouldMerge(blocks[i], blocks[j])) continue
+            val a = find(i); val b = find(j)
+            if (a == b || size[a] + size[b] > 8) continue      // سقف ۸ خط برای جلوگیری از ادغام بیش‌ازحد
+            parent[b] = a; size[a] += size[b]
+        }
+        val groups = LinkedHashMap<Int, MutableList<RecognizedBlock>>()
+        for (i in 0 until n) groups.getOrPut(find(i)) { mutableListOf() }.add(blocks[i])
+        val sep = if (srcLang == "ja" || srcLang == "zh") "" else " "
+        return groups.values.map { g ->
+            if (g.size == 1) g[0] else {
+                val vertical = g.any { it.isLikelyVertical }
+                val ordered = if (vertical)
+                    g.sortedWith(compareByDescending<RecognizedBlock> { it.boundingBox.right }.thenBy { it.boundingBox.top })
+                else
+                    g.sortedWith(compareBy<RecognizedBlock> { it.boundingBox.top }.thenBy { it.boundingBox.left })
+                val box = Rect(ordered[0].boundingBox)
+                ordered.forEach { box.union(it.boundingBox) }
+                RecognizedBlock(
+                    text = ordered.joinToString(sep) { it.text.trim() },
+                    boundingBox = box,
+                    isLikelyVertical = vertical
+                )
+            }
+        }
+    }
+
+    /** دو بلاک زیر هم (یا کنار هم برای متن عمودی) که فاصله‌شان از یک خط کمتر است، یک حباب‌اند. */
+    private fun shouldMerge(a: RecognizedBlock, b: RecognizedBlock): Boolean {
+        val ra = a.boundingBox
+        val rb = b.boundingBox
+        return when {
+            a.isLikelyVertical && b.isLikelyVertical -> {
+                val overlapY = minOf(ra.bottom, rb.bottom) - maxOf(ra.top, rb.top)
+                val gapX = maxOf(rb.left - ra.right, ra.left - rb.right)
+                overlapY >= 0.4f * minOf(ra.height(), rb.height()) && gapX <= 0.9f * minOf(ra.width(), rb.width())
+            }
+            !a.isLikelyVertical && !b.isLikelyVertical -> {
+                val overlapX = minOf(ra.right, rb.right) - maxOf(ra.left, rb.left)
+                val gapY = maxOf(rb.top - ra.bottom, ra.top - rb.bottom)
+                overlapX >= 0.4f * minOf(ra.width(), rb.width()) && gapY <= 0.9f * minOf(ra.height(), rb.height())
+            }
+            else -> false
+        }
     }
 
     private class Tile(val y: Int, val bottom: Int, val isLast: Boolean)

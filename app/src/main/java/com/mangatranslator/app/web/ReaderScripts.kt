@@ -88,12 +88,16 @@ object ReaderScripts {
     window.__mtSeq = seq;
     return JSON.stringify({visible: visible, items: out});
   };
-  // اندازه فونت هر کادر را طوری تنظیم می‌کند که متن جا شود؛ اگر باز هم جا نشد کادر کمی بزرگ می‌شود
+  // لایه‌ی پایین: فقط پس‌زمینه‌های سفید؛ لایه‌ی بالا: فقط متن‌ها.
+  // پس هیچ پس‌زمینه‌ای هرگز روی متن کادر دیگری نمی‌افتد، حتی اگر کادرها کمی هم‌پوشانی داشته باشند.
+  // اندازه فونت هر کادر طوری تنظیم می‌شود که متن جا شود؛ اگر باز هم جا نشد کادر کمی بزرگ می‌شود.
   function fit(ov){
-    var boxes = ov.children;
-    for (var i = 0; i < boxes.length; i++){
-      var d = boxes[i], sp = d.firstChild;
-      d.style.top = d.getAttribute('data-top'); d.style.height = d.getAttribute('data-h');
+    var bgL = ov.children[0], txL = ov.children[1];
+    if (!bgL || !txL) return;
+    for (var i = 0; i < txL.children.length; i++){
+      var d = txL.children[i], bg = bgL.children[i], sp = d.firstChild;
+      var top = d.getAttribute('data-top'), hh = d.getAttribute('data-h');
+      d.style.top = top; d.style.height = hh; bg.style.top = top; bg.style.height = hh;
       var W = d.clientWidth - 6, H = d.clientHeight - 2;
       if (W <= 0 || H <= 0) continue;
       var size = Math.min(26, Math.max(10, H * 0.6));
@@ -102,8 +106,8 @@ object ReaderScripts {
       var need = sp.offsetHeight + 4, cur = d.offsetHeight;
       if (need > cur){
         var extra = Math.min(need - cur, cur * 0.8);
-        d.style.top = 'calc(' + d.getAttribute('data-top') + ' - ' + (extra / 2) + 'px)';
-        d.style.height = (cur + extra) + 'px';
+        var t2 = 'calc(' + top + ' - ' + (extra / 2) + 'px)', h2 = (cur + extra) + 'px';
+        d.style.top = t2; d.style.height = h2; bg.style.top = t2; bg.style.height = h2;
       }
     }
   }
@@ -124,22 +128,28 @@ object ReaderScripts {
       wrap = w2;
     }
     var old = wrap.querySelector('.mt-ov'); if (old) old.remove();
-    var ov = document.createElement('div'); ov.className = 'mt-ov';
-    ov.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;';
+    var layerCss = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;';
+    var ov = document.createElement('div'); ov.className = 'mt-ov'; ov.style.cssText = layerCss;
+    var bgL = document.createElement('div'); bgL.style.cssText = layerCss;
+    var txL = document.createElement('div'); txL.style.cssText = layerCss;
+    ov.appendChild(bgL); ov.appendChild(txL);
     for (var i = 0; i < data.b.length; i++){
       var b = data.b[i];
       var top = (b.y / data.h * 100) + '%', hh = (b.h / data.h * 100) + '%';
+      var geo = 'left:' + (b.x / data.w * 100) + '%;top:' + top + ';width:' + (b.w / data.w * 100) + '%;height:' + hh + ';';
+      var bg = document.createElement('div');
+      bg.style.cssText = 'position:absolute;box-sizing:border-box;background:#fff;border-radius:6px;' + geo;
+      bgL.appendChild(bg);
       var d = document.createElement('div');
       d.setAttribute('data-top', top); d.setAttribute('data-h', hh);
-      d.style.cssText = 'position:absolute;box-sizing:border-box;background:#fff;color:#000;display:flex;' +
+      d.style.cssText = 'position:absolute;box-sizing:border-box;color:#000;display:flex;' +
         'align-items:center;justify-content:center;text-align:center;direction:rtl;overflow:hidden;' +
-        'border-radius:6px;padding:1px 3px;' +
-        'left:' + (b.x / data.w * 100) + '%;top:' + top + ';width:' + (b.w / data.w * 100) + '%;height:' + hh + ';';
+        'padding:1px 3px;' + geo;
       var sp = document.createElement('span');
       sp.textContent = b.t;
       sp.style.cssText = 'display:block;max-width:100%;line-height:1.35;font-weight:600;' +
         'font-family:Vazirmatn,Vazir,Tahoma,sans-serif;word-break:break-word;';
-      d.appendChild(sp); ov.appendChild(d);
+      d.appendChild(sp); txL.appendChild(d);
       // لمس حباب: ویرایش ترجمه (از طریق پل ایمن اندروید)
       d.style.pointerEvents = 'auto';
       (function(idx){
@@ -161,8 +171,9 @@ object ReaderScripts {
     var img = document.querySelector('img[data-mt-id="' + id + '"]');
     var wrap = img && img.parentNode;
     var ov = wrap && wrap.querySelector ? wrap.querySelector('.mt-ov') : null;
-    if (!ov || !ov.children[idx]) return;
-    ov.children[idx].firstChild.textContent = text;
+    var txL = ov && ov.children[1];
+    if (!txL || !txL.children[idx]) return;
+    txL.children[idx].firstChild.textContent = text;
     fit(ov);
   };
   window.MT_show = function(original){
