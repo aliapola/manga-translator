@@ -12,8 +12,8 @@ import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * دریافت تصویر از داخل خود صفحه (fetch در WebView): همان کوکی cf_clearance، User-Agent و
- * پشته‌ی شبکه‌ی Chrome که صفحه را باز کرده است؛ پس برای سایت‌های پشت Cloudflare بهتر از OkHttp جواب می‌دهد.
+ * دریافت تصویر از داخل خود صفحه (fetch در WebView): همان کوکی‌ها، نشست، User-Agent و
+ * پشته‌ی شبکه‌ی Chrome که صفحه را باز کرده است؛ یعنی دقیقاً مثل درخواست خود مرورگر.
  * (برای تصاویر هم‌دامنه کار می‌کند؛ برای دامنه‌های دیگر که CORS ندارند، OkHttp جایگزین است.)
  * داده به‌صورت تکه‌های base64 از طریق پل MTBridge می‌رسد.
  */

@@ -68,7 +68,7 @@ class ChapterTranslator(private val context: Context) {
         cookie: String?,
         srcLang: String,
         @Suppress("UNUSED_PARAMETER") overlayOpacity: Float,
-        /** دریافت تصویر از داخل خود صفحه (با کوکی و TLS خود مرورگر؛ برای عبور از Cloudflare). */
+        /** دریافت تصویر از داخل خود صفحه (با کوکی، نشست و پشته‌ی شبکه‌ی خود مرورگر). */
         pageFetch: (suspend (String) -> ByteArray?)? = null
     ): ChapterImageResult = withContext(Dispatchers.Default) {
         val out = fileFor(url, srcLang)
@@ -141,7 +141,7 @@ class ChapterTranslator(private val context: Context) {
 
     /**
      * ترتیب دریافت: اگر تصویر هم‌دامنه‌ی صفحه است، اول از داخل خود صفحه (WebView)، چون کوکی/TLS مرورگر
-     * معتبر است و Cloudflare مشکلی نمی‌گیرد؛ در غیر این صورت اول OkHttp و بعد صفحه.
+     * معتبر است (دقیقاً مثل خود مرورگر)؛ در غیر این صورت اول OkHttp و بعد صفحه.
      */
     private suspend fun fetchBytes(
         url: String, referer: String, userAgent: String, cookie: String?,

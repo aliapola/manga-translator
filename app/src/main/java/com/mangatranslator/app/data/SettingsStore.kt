@@ -26,7 +26,6 @@ object SettingsStore {
     private val KEY_MYMEMORY_EMAIL = stringPreferencesKey("mymemory_contact_email")
     private val KEY_COLLOQUIAL = booleanPreferencesKey("colloquial_persian")
     private val KEY_WEB_TABS = stringPreferencesKey("web_tabs")
-    private val KEY_UA_MODE = intPreferencesKey("web_ua_mode")
     private val KEY_HISTORY = stringPreferencesKey("reading_history")
 
     const val DEFAULT_BUTTON_SIZE_DP = 56
@@ -120,13 +119,5 @@ object SettingsStore {
 
     suspend fun setHistory(context: Context, json: String) {
         context.applicationContext.dataStore.edit { prefs -> prefs[KEY_HISTORY] = json }
-    }
-
-    /** حالت مرورگر وب‌ریدر: 0 = پیش‌فرض WebView، 1 = Chrome موبایل، 2 = دسکتاپ. */
-    fun uaModeFlow(context: Context): Flow<Int> =
-        context.applicationContext.dataStore.data.map { prefs -> prefs[KEY_UA_MODE] ?: 0 }
-
-    suspend fun setUaMode(context: Context, mode: Int) {
-        context.applicationContext.dataStore.edit { prefs -> prefs[KEY_UA_MODE] = mode }
     }
 }
