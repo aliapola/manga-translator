@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// هر Build در GitHub Actions شماره‌ی بالاتری دارد؛ اندروید فقط نسخه‌ی بالاتر را روی قبلی نصب می‌کند
+val appVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+
 android {
     namespace = "com.mangatranslator.app"
     compileSdk = 34
@@ -11,12 +14,24 @@ android {
         applicationId = "com.mangatranslator.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = "1.0.$appVersionCode"
+    }
+
+    // امضای ثابت: همه‌ی Buildها با یک کلید امضا می‌شوند، پس نسخه‌ی جدید بدون حذف نسخه‌ی قبلی روی آن نصب می‌شود
+    // (بدون این، GitHub Actions هر بار یک کلید debug تصادفی می‌سازد و اندروید به‌روزرسانی را رد می‌کند)
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("mt-signing.jks")
+            storePassword = "mtsigning"
+            keyAlias = "mt"
+            keyPassword = "mtsigning"
+        }
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("fixed")
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -24,6 +39,7 @@ android {
             )
         }
         debug {
+            signingConfig = signingConfigs.getByName("fixed")
             isMinifyEnabled = false
         }
     }

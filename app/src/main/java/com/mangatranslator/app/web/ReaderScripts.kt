@@ -26,6 +26,14 @@ object ReaderScripts {
     }, 1000);
   }, {passive: true});
   window.MT_scrollTo = function(r){ window.scrollTo(0, r * maxScroll()); };
+  // آخرین لینک لمس‌شده (برای «کپی متن لینک» در منوی نگه‌داشتن)
+  document.addEventListener('touchstart', function(e){
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) { window.__mtLastLink = null; return; }
+    var img = a.querySelector ? a.querySelector('img') : null;
+    var t = (a.innerText || a.textContent || a.title || (img ? img.alt : '') || '').replace(/\s+/g, ' ').trim();
+    window.__mtLastLink = {href: a.href, text: t};
+  }, {capture: true, passive: true});
 })();
 """
 

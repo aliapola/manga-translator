@@ -23,7 +23,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit
 ) {
     Scaffold(
-        topBar = { TopAppBar(title = { Text("مترجم مانگا") }) }
+        topBar = { TopAppBar(title = { Text("مترجم") }) }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -75,7 +75,7 @@ fun HomeScreen(
             ) {
                 Icon(Icons.Filled.Language, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("خواندن چپتر از وب (ترجمه کامل)")
+                Text("بازکردن مرورگر")
             }
 
             Spacer(Modifier.height(12.dp))

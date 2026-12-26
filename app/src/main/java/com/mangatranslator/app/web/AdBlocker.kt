@@ -60,6 +60,13 @@ object AdBlocker {
         return hostIn(host, domains)
     }
 
+    /** آیا این آدرس به سایتی غیر از سایت صفحه‌ی باز‌کننده می‌رود؟ (برای تشخیص پاپ‌آپ تبلیغاتی) */
+    fun isCrossSite(url: String, pageHost: String?): Boolean {
+        if (pageHost == null) return false
+        val host = try { Uri.parse(url).host?.lowercase() } catch (e: Exception) { null } ?: return false
+        return baseDomain(host) != baseDomain(pageHost)
+    }
+
     /** آیا این ناوبری بدون لمس کاربر به دامنه‌ی بی‌ربط می‌رود (ریدایرکت تبلیغاتی)؟ */
     fun looksLikeAdNavigation(target: Uri, pageHost: String?, hasGesture: Boolean): Boolean {
         if (hasGesture || pageHost == null) return false
@@ -98,6 +105,21 @@ object AdBlocker {
     '{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;max-height:0!important;overflow:hidden!important;}';
   var st = document.createElement('style'); st.textContent = css;
   (document.head || document.documentElement).appendChild(st);
+
+  // کلیک روی لینک تبلیغاتی و window.open به دامنه‌ی تبلیغاتی بی‌اثر می‌شود
+  document.addEventListener('click', function(e){
+    try {
+      var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (a && isAdHost(hostOf(a.href))) { e.preventDefault(); e.stopPropagation(); }
+    } catch(x){}
+  }, true);
+  try {
+    var _open = window.open;
+    window.open = function(u){
+      if (u && isAdHost(hostOf(String(u)))) return null;
+      return _open.apply(window, arguments);
+    };
+  } catch(x){}
 
   // فقط لایه‌های ثابتی حذف می‌شوند که به دامنه‌ی تبلیغاتی وصل‌اند (iframe/لینک)، یا لایه‌ی شفاف و بی‌متنِ کلیک‌دزد
   function sweep(){

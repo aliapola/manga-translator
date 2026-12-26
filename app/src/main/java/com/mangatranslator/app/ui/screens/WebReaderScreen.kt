@@ -177,6 +177,8 @@ private class WebTab(val id: Int, val webView: WebView) {
     var loading by mutableStateOf(false)
     var progress by mutableIntStateOf(0)
     var findInfo by mutableStateOf("")
+    /** میزبان صفحه‌ی بازکننده (برای تشخیص پاپ‌آپ تبلیغاتی). */
+    var openerHost: String? = null
     var job: Job? = null
     /** تب بازیابی‌شده که هنوز بارگذاری نشده (با اولین انتخاب باز می‌شود). */
     var pendingUrl: String? = null
@@ -214,6 +216,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
     var findQuery by remember { mutableStateOf("") }
     var linkMenu by remember { mutableStateOf<String?>(null) }
     var linkIsImage by remember { mutableStateOf(false) }
+    var linkText by remember { mutableStateOf("") }
     // مرجع توابعی که بعداً تعریف می‌شوند (برای پنجره‌های جدید/بستن پاپ‌آپ)
     val tabFactory = remember { arrayOfNulls<() -> WebTab>(1) }
     val closeRef = remember { arrayOfNulls<(WebTab) -> Unit>(1) }
@@ -331,7 +334,14 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 r.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
             if (!extra.isNullOrBlank() && (isImage || isLink) && !extra.startsWith("data:")) {
                 linkIsImage = isImage
+                linkText = ""
                 linkMenu = extra
+                scope.launch {
+                    val raw = evalJs(wv, "(function(){var l=window.__mtLastLink;return l?JSON.stringify(l):'';})()")
+                    if (!raw.isNullOrBlank()) {
+                        linkText = try { JSONObject(raw).optString("text") } catch (e: Exception) { "" }
+                    }
+                }
                 true
             } else false
         }
@@ -356,6 +366,7 @@ fun WebReaderScreen(onBack: () -> Unit) {
                 val nt = tabFactory[0]?.invoke() ?: return false
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
                 transport.webView = nt.webView
+                nt.openerHost = tab.pageHost[0]
                 resultMsg.sendToTarget()
                 activeIdx = tabs.lastIndex
                 return true
@@ -370,6 +381,11 @@ fun WebReaderScreen(onBack: () -> Unit) {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 // لینک‌های ouo.io?s=... → مستقیم به مقصد
                 LinkRewriter.rewrite(request.url.toString())?.let { tab.pageHost[0] = null; view.loadUrl(it); return true }
+                // کلیک روی تبلیغ (حتی با لمس کاربر) نباید به صفحه‌ی تبلیغاتی برود
+                if (request.isForMainFrame && AdBlocker.isAdHost(request.url.toString())) {
+                    tab.status = "لینک تبلیغاتی مسدود شد"
+                    return true
+                }
                 val scheme = request.url.scheme
                 // about/data/blob/javascript: بخشی از کار عادی صفحه‌ها (iframe و …) است؛ مسدود نمی‌شود
                 if (scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript") return false
@@ -428,7 +444,15 @@ fun WebReaderScreen(onBack: () -> Unit) {
                     else tab.status = "صفحه‌ی تبلیغاتی مسدود شد"
                     return
                 }
+                // تب بازشده از صفحه‌ی دیگر که اولین ناوبری‌اش به سایت بی‌ربط است = پاپ‌آپ تبلیغاتی
+                val opener = tab.openerHost
+                if (opener != null && tab.url.isBlank() && !isInternal(url) && AdBlocker.isCrossSite(url, opener)) {
+                    view.stopLoading()
+                    scope.launch { closeRef[0]?.invoke(tab) }
+                    return
+                }
                 if (isInternal(url)) return   // صفحه خوش‌آمد
+                tab.openerHost = null
                 tab.loading = true
                 tab.progress = 5
                 // اسکریپت‌های برنامه فقط بعد از اتمام کامل صفحه تزریق می‌شوند (onPageFinished)،
@@ -1067,6 +1091,9 @@ fun WebReaderScreen(onBack: () -> Unit) {
                         active?.let { t -> t.pendingUrl = null; t.pageHost[0] = null; t.webView.loadUrl(LinkRewriter.rewrite(link) ?: link) }
                     }) { Text("باز کردن در همین تب") }
                     TextButton(onClick = { linkMenu = null; copyText(link) }) { Text("کپی آدرس") }
+                    if (linkText.isNotBlank() && !linkIsImage) {
+                        TextButton(onClick = { linkMenu = null; copyText(linkText) }) { Text("کپی متن لینک") }
+                    }
                     TextButton(onClick = { linkMenu = null; shareText(link) }) { Text("اشتراک‌گذاری") }
                 }
             },
